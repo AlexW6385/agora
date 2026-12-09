@@ -355,3 +355,24 @@ func TestBonds(t *testing.T) {
 		})
 	}
 }
+
+// Registrations all post against the treasury at once. A regression test for
+// a lock-mode bug: FOR UPDATE on accounts conflicted with the foreign-key
+// locks that ledger-line inserts take, and concurrent grants deadlocked.
+func TestConcurrentRegistrations(t *testing.T) {
+	repo, _ := setup(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 3; j++ {
+				if _, err := repo.OpenAccount(context.Background(), fmt.Sprintf("r%02d", i), stake); err != nil {
+					t.Errorf("open: %v", err)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	assertInvariants(t, repo)
+}

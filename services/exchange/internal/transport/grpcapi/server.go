@@ -4,6 +4,7 @@ package grpcapi
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	exchangev1 "github.com/AlexW6385/agora/gen/exchange/v1"
@@ -150,5 +151,6 @@ func toStatus(err error) error {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return status.FromContextError(err).Err()
 	}
+	slog.Error("exchange call failed", "error", err)
 	return status.Error(codes.Internal, "internal error")
 }

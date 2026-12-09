@@ -409,8 +409,13 @@ func (r *Repository) PlaceOrder(ctx context.Context, in PlaceInput, lim Limits) 
 	return order, trades, created, nil
 }
 
+// lockAccounts row-locks accounts in ID order. It takes FOR NO KEY UPDATE,
+// the lock an UPDATE of the balance columns takes anyway: FOR UPDATE would
+// also conflict with the FOR KEY SHARE locks that foreign keys (ledger
+// lines, grants, bonds) take on account rows, and two transactions that had
+// both inserted ledger lines for the treasury would then deadlock.
 func lockAccounts(ctx context.Context, tx pgx.Tx, ids []string) error {
-	_, err := tx.Exec(ctx, `SELECT 1 FROM accounts WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids)
+	_, err := tx.Exec(ctx, `SELECT 1 FROM accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE`, ids)
 	return err
 }
 

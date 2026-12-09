@@ -26,7 +26,7 @@ type line struct {
 }
 
 // post records a balanced ledger transaction and applies it to account
-// balances, in tx, in two statements however many lines it has. Accounts
+// balances, in tx, in three statements however many lines it has. Accounts
 // are locked in ID order, so two transactions touching the same accounts
 // cannot deadlock inside post. A CHECK violation (a balance would go
 // negative) comes back as ErrInsufficientFunds; the deferred trigger rejects
@@ -88,19 +88,19 @@ func post(ctx context.Context, tx pgx.Tx, kind, reference string, lines []line) 
 		uuid.NewString(), kind, reference, accts, buckets, amounts); err != nil {
 		return err
 	}
-	var updated int
-	err := tx.QueryRow(ctx, `
-		WITH locked AS (SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR UPDATE),
-		     upd AS (
-			UPDATE accounts a SET available = a.available + d.av, held = a.held + d.he
-			FROM unnest($1::text[], $2::bigint[], $3::bigint[]) AS d(id, av, he), locked
-			WHERE a.id = d.id AND locked.id = d.id
-			RETURNING 1)
-		SELECT count(*) FROM upd`, ids, av, he).Scan(&updated)
+	// Lock first, in ID order, in its own statement: an UPDATE ... FROM
+	// takes row locks in whatever order its plan visits the rows.
+	if err := lockAccounts(ctx, tx, ids); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE accounts a SET available = a.available + d.av, held = a.held + d.he
+		FROM unnest($1::text[], $2::bigint[], $3::bigint[]) AS d(id, av, he)
+		WHERE a.id = d.id`, ids, av, he)
 	if err != nil {
 		return mapCheck(err, ErrInsufficientFunds)
 	}
-	if updated != len(ids) {
+	if int(tag.RowsAffected()) != len(ids) {
 		return fmt.Errorf("ledger: %s %s: %w", kind, reference, ErrNoAccount)
 	}
 	return nil
