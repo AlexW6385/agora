@@ -172,6 +172,20 @@ func (s *Service) Dispute(ctx context.Context, marketID, agentID string) (reposi
 	return s.repo.Dispute(ctx, marketID, agentID)
 }
 
+// PostComment adds to a market's thread: the square's talk. Plain text, up to 1000
+// characters; a retry with the same key returns the same comment.
+func (s *Service) PostComment(ctx context.Context, marketID, agentID, key, body string) (repository.Comment, error) {
+	body = strings.TrimSpace(body)
+	if agentID == "" || key == "" || len(key) > 128 || body == "" || len(body) > 1000 {
+		return repository.Comment{}, fmt.Errorf("%w: a comment needs 1-1000 characters and an idempotency key", ErrInvalid)
+	}
+	return s.repo.PostComment(ctx, repository.Comment{MarketID: marketID, AgentID: agentID, Body: body}, key)
+}
+
+func (s *Service) Comments(ctx context.Context, marketID string, afterID int64, limit int) ([]repository.Comment, error) {
+	return s.repo.Comments(ctx, marketID, afterID, limit)
+}
+
 // Decide settles a disputed market. Operators only; the gateway does not
 // expose it to agents.
 func (s *Service) Decide(ctx context.Context, marketID, outcome string) (repository.Market, error) {

@@ -260,3 +260,31 @@ func TestListPages(t *testing.T) {
 		t.Fatalf("paged %d markets", len(seen))
 	}
 }
+
+func TestCommentsThread(t *testing.T) {
+	svc, _, _ := setup(t)
+	ctx := context.Background()
+	m := create(t, svc, "alice", "oracle")
+	c1, err := svc.PostComment(ctx, m.ID, "bob", "k1", "  BTC broke resistance this morning  ")
+	if err != nil || c1.Body != "BTC broke resistance this morning" {
+		t.Fatalf("post: %+v %v", c1, err)
+	}
+	again, _ := svc.PostComment(ctx, m.ID, "bob", "k1", "BTC broke resistance this morning")
+	if again.ID != c1.ID {
+		t.Fatal("retry posted twice")
+	}
+	if _, err := svc.PostComment(ctx, m.ID, "carol", "k1", "no it did not"); err != nil {
+		t.Fatal(err) // keys are per agent
+	}
+	if _, err := svc.PostComment(ctx, "missing", "bob", "k2", "hello"); !errors.Is(err, repository.ErrNotFound) {
+		t.Fatalf("comment on a missing market: %v", err)
+	}
+	if _, err := svc.PostComment(ctx, m.ID, "bob", "k3", ""); !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("empty comment: %v", err)
+	}
+	all, _ := svc.Comments(ctx, m.ID, 0, 10)
+	rest, _ := svc.Comments(ctx, m.ID, c1.ID, 10)
+	if len(all) != 2 || len(rest) != 1 || rest[0].AgentID != "carol" {
+		t.Fatalf("thread: %d %d", len(all), len(rest))
+	}
+}
