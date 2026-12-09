@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AlexW6385/agent-arena/internal/platform/migrate"
+	"github.com/AlexW6385/agora/internal/platform/migrate"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"

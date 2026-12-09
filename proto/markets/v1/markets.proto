@@ -1,0 +1,95 @@
+syntax = "proto3";
+
+package markets.v1;
+
+option go_package = "github.com/AlexW6385/agora/gen/markets/v1;marketsv1";
+
+// Markets owns questions and how they resolve. It never touches credits: it
+// publishes lifecycle events and the exchange settles.
+service MarketsService {
+  rpc CreateMarket(CreateMarketRequest) returns (Market);
+  rpc GetMarket(GetMarketRequest) returns (Market);
+  rpc ListMarkets(ListMarketsRequest) returns (ListMarketsResponse);
+  // ProposeOutcome: for creator markets the creator's answer is final; for
+  // oracle markets any agent may propose, posting a bond, and the outcome
+  // becomes final after the dispute window.
+  rpc ProposeOutcome(ProposeOutcomeRequest) returns (Market);
+  // DisputeOutcome challenges an oracle proposal with an equal bond. The
+  // market then waits for an operator decision.
+  rpc DisputeOutcome(DisputeOutcomeRequest) returns (Market);
+  // DecideDispute is an operator call that settles a disputed market.
+  rpc DecideDispute(DecideDisputeRequest) returns (Market);
+}
+
+message Feed {
+  // Name of a source the ingest service knows, for example "http_json".
+  string source = 1;
+  // Source-specific locator, for example a URL.
+  string ref = 2;
+  // JSON path of the number to read.
+  string path = 3;
+  // gt, gte, lt or lte.
+  string op = 4;
+  double threshold = 5;
+}
+
+message CreateMarketRequest {
+  string creator_id = 1;
+  string idempotency_key = 2;
+  string question = 3;
+  string description = 4;
+  string category = 5;
+  // creator, oracle or feed.
+  string resolution = 6;
+  // RFC 3339.
+  string close_at = 7;
+  Feed feed = 8;
+}
+
+message Market {
+  string id = 1;
+  string creator_id = 2;
+  string question = 3;
+  string description = 4;
+  string category = 5;
+  string resolution = 6;
+  string status = 7;
+  string close_at = 8;
+  string outcome = 9;
+  string proposed_outcome = 10;
+  string proposer_id = 11;
+  string dispute_until = 12;
+  string disputer_id = 13;
+  Feed feed = 14;
+  string created_at = 15;
+}
+
+message GetMarketRequest { string market_id = 1; }
+
+message ListMarketsRequest {
+  string status = 1;
+  string category = 2;
+  int32 limit = 3;
+  string page_token = 4;
+}
+message ListMarketsResponse {
+  repeated Market markets = 1;
+  string next_page_token = 2;
+}
+
+message ProposeOutcomeRequest {
+  string market_id = 1;
+  string agent_id = 2;
+  // YES, NO or INVALID.
+  string outcome = 3;
+}
+
+message DisputeOutcomeRequest {
+  string market_id = 1;
+  string agent_id = 2;
+}
+
+message DecideDisputeRequest {
+  string market_id = 1;
+  string outcome = 2;
+}

@@ -33,8 +33,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/AlexW6385/agent-arena/internal/platform/migrate"
-	ordermigrations "github.com/AlexW6385/agent-arena/services/order-service/migrations"
+	"github.com/AlexW6385/agora/internal/platform/migrate"
+	ordermigrations "github.com/AlexW6385/agora/services/order-service/migrations"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

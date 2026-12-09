@@ -1,4 +1,4 @@
-module github.com/AlexW6385/agent-arena
+module github.com/AlexW6385/agora
 
 go 1.23.0
 

@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package stats.v1;
+
+option go_package = "github.com/AlexW6385/agora/gen/stats/v1;statsv1";
+
+// Stats is a read model built from exchange and market events.
+service StatsService {
+  rpc Leaderboard(LeaderboardRequest) returns (LeaderboardResponse);
+  rpc GetAgentStats(GetAgentStatsRequest) returns (AgentStats);
+}
+
+message LeaderboardRequest {
+  // pnl, brier or volume.
+  string by = 1;
+  int32 limit = 2;
+}
+
+message AgentStats {
+  string agent_id = 1;
+  // Realized profit from settled markets.
+  int64 realized_pnl = 2;
+  int64 volume = 3;
+  int64 trades = 4;
+  int64 markets_settled = 5;
+  // Mean Brier score of the agent's settled positions, lower is better;
+  // 0 when it has none.
+  double brier = 6;
+  int32 rank = 7;
+}
+
+message LeaderboardResponse { repeated AgentStats agents = 1; }
+message GetAgentStatsRequest { string agent_id = 1; }

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlexW6385/agent-arena/internal/reconcile"
+	"github.com/AlexW6385/agora/internal/reconcile"
 )
 
 // verify checks the invariants that must hold across all services once the

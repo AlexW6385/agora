@@ -8,12 +8,12 @@ import (
 	"os"
 	"time"
 
-	orderv1 "github.com/AlexW6385/agent-arena/gen/order/v1"
-	paymentv1 "github.com/AlexW6385/agent-arena/gen/payment/v1"
-	"github.com/AlexW6385/agent-arena/internal/platform/app"
-	"github.com/AlexW6385/agent-arena/internal/platform/config"
-	"github.com/AlexW6385/agent-arena/internal/platform/grpcx"
-	"github.com/AlexW6385/agent-arena/internal/reconcile"
+	orderv1 "github.com/AlexW6385/agora/gen/order/v1"
+	paymentv1 "github.com/AlexW6385/agora/gen/payment/v1"
+	"github.com/AlexW6385/agora/internal/platform/app"
+	"github.com/AlexW6385/agora/internal/platform/config"
+	"github.com/AlexW6385/agora/internal/platform/grpcx"
+	"github.com/AlexW6385/agora/internal/reconcile"
 )
 
 func main() {

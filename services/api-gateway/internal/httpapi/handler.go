@@ -3,8 +3,8 @@ package httpapi
 import (
 	"net/http"
 
-	orderv1 "github.com/AlexW6385/agent-arena/gen/order/v1"
-	productv1 "github.com/AlexW6385/agent-arena/gen/product/v1"
+	orderv1 "github.com/AlexW6385/agora/gen/order/v1"
+	productv1 "github.com/AlexW6385/agora/gen/product/v1"
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

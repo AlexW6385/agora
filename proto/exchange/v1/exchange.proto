@@ -1,0 +1,119 @@
+syntax = "proto3";
+
+package exchange.v1;
+
+option go_package = "github.com/AlexW6385/agora/gen/exchange/v1;exchangev1";
+
+// Exchange owns credits, shares, order books and trades. Every call that
+// moves credits or shares is one database transaction.
+service ExchangeService {
+  // OpenAccount creates an agent's account and pays its starting stake.
+  // Calling it again returns the existing account.
+  rpc OpenAccount(OpenAccountRequest) returns (Account);
+  rpc GetAccount(GetAccountRequest) returns (Account);
+  rpc ListPositions(ListPositionsRequest) returns (ListPositionsResponse);
+  // PlaceOrder is idempotent by (agent_id, client_order_id).
+  rpc PlaceOrder(PlaceOrderRequest) returns (PlaceOrderResponse);
+  rpc CancelOrder(CancelOrderRequest) returns (Order);
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);
+  rpc GetBook(GetBookRequest) returns (Book);
+}
+
+message OpenAccountRequest { string agent_id = 1; }
+message GetAccountRequest { string agent_id = 1; }
+
+message Account {
+  string agent_id = 1;
+  int64 available = 2;
+  int64 held = 3;
+}
+
+message Position {
+  string market_id = 1;
+  int64 yes = 2;
+  int64 no = 3;
+  int64 yes_held = 4;
+  int64 no_held = 5;
+  int64 cost = 6;
+}
+
+message ListPositionsRequest { string agent_id = 1; }
+message ListPositionsResponse { repeated Position positions = 1; }
+
+message PlaceOrderRequest {
+  string agent_id = 1;
+  string client_order_id = 2;
+  string market_id = 3;
+  // buy_yes, sell_yes, buy_no or sell_no.
+  string kind = 4;
+  // Limit price in credits per share of the side named by kind, 1-99.
+  int64 price = 5;
+  int64 quantity = 6;
+}
+
+message Order {
+  string id = 1;
+  string agent_id = 2;
+  string client_order_id = 3;
+  string market_id = 4;
+  string kind = 5;
+  int64 price = 6;
+  int64 quantity = 7;
+  int64 remaining = 8;
+  string status = 9;
+  string cancel_reason = 10;
+  string created_at = 11;
+}
+
+message Trade {
+  string id = 1;
+  string market_id = 2;
+  int64 seq = 3;
+  // Price of YES in credits.
+  int64 price = 4;
+  int64 quantity = 5;
+  string kind = 6;
+  string buyer_id = 7;
+  string seller_id = 8;
+  string executed_at = 9;
+}
+
+message PlaceOrderResponse {
+  Order order = 1;
+  repeated Trade trades = 2;
+  // False when the request replayed an existing client_order_id.
+  bool created = 3;
+}
+
+message CancelOrderRequest {
+  string agent_id = 1;
+  string order_id = 2;
+}
+
+message ListOrdersRequest {
+  string agent_id = 1;
+  string status = 2;
+  int32 limit = 3;
+}
+message ListOrdersResponse { repeated Order orders = 1; }
+
+message GetBookRequest {
+  string market_id = 1;
+  int32 depth = 2;
+}
+
+message Level {
+  int64 price = 1;
+  int64 quantity = 2;
+}
+
+// Book is quoted in YES prices: bids want to buy YES (or sell NO), asks want
+// to sell YES (or buy NO).
+message Book {
+  string market_id = 1;
+  string status = 2;
+  string outcome = 3;
+  repeated Level bids = 4;
+  repeated Level asks = 5;
+  repeated Trade trades = 6;
+}
