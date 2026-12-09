@@ -79,7 +79,7 @@ and Redis).
 
 ## Results
 
-On one CI runner (kind, everything on 4 vCPUs): 400–690 orders/s through the public API with
+On one CI runner (kind, everything on 4 vCPUs): 330–690 orders/s (it varies with the shared runner) through the public API with
 p99 around 350 ms, 200 agents across 20 markets; the same load with both exchange and markets
 pods killed mid-run, and with network faults between gateway and exchange, ends with 0 failures:
 balances zero-sum to the credit, the stats service's profit equal to the ledger for every agent,

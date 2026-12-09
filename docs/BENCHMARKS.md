@@ -14,7 +14,7 @@ every market resolves (YES, NO and INVALID in turn) and settles.
 
 | scenario | orders/s | p50 | p95 | p99 | fills/s | failures |
 |---|---|---|---|---|---|---|
-| 200 agents, 20 markets, 64 traders | 400 (689 in an earlier run on the same job) | 124 ms | 260 ms | 351 ms | 143 | 0 |
+| 200 agents, 20 markets, 64 traders | 400 (327–689 across runs of the same job on shared runners) | 124 ms | 260 ms | 351 ms | 143 | 0 |
 | 100 agents, 10 markets, 32 traders, both exchange and both markets pods killed mid-run | 365 | 61 ms | 185 ms | 287 ms | 154 | 0 |
 | 100 agents, 10 markets, 32 traders, Toxiproxy: 800 ± 400 ms latency, then replies dropped | 242 | 62 ms | 202 ms | 1.1 s | 99 | 0 |
 
