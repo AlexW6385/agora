@@ -33,6 +33,7 @@ type options struct {
 	concurrency int
 	duration    time.Duration
 	close       time.Duration
+	daily       int64
 }
 
 func main() {
@@ -50,6 +51,7 @@ func main() {
 	fs.IntVar(&o.markets, "markets", 20, "markets to trade in (trade, chaos)")
 	fs.IntVar(&o.concurrency, "c", 64, "concurrent traders")
 	fs.DurationVar(&o.duration, "d", 60*time.Second, "trading duration")
+	fs.Int64Var(&o.daily, "daily-income", 100, "daily income per agent, which may be paid during the run")
 	fs.DurationVar(&o.close, "close-after", 0, "market close time from start (default: duration + 20s)")
 	_ = fs.Parse(os.Args[2:])
 	if o.close == 0 {

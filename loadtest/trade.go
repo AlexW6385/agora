@@ -192,8 +192,9 @@ func trade(o options, chaos bool) bool {
 	heldLeft, statsMismatch, orderMismatch := 0, 0, 0
 	var extra int64
 	readErrs := 0
+	var granted int64
 	statsOK := waitFor(60*time.Second, func() bool {
-		sumPnL, statsMismatch, readErrs = 0, 0, 0
+		sumPnL, statsMismatch, readErrs, granted = 0, 0, 0, 0
 		for i, a := range agents {
 			avail, _, err1 := balance(b, a)
 			r, err2 := get(b+"/v1/me/stats", a.key)
@@ -203,8 +204,12 @@ func trade(o options, chaos bool) bool {
 			}
 			pnl := num(r.body["realized_pnl"])
 			sumPnL += pnl
-			if pnl != avail-start[i] {
+			// The only other credits are the daily income, paid once per agent
+			// per day (an exchange restart pays it right away).
+			if d := avail - start[i] - pnl; d != 0 && d != o.daily {
 				statsMismatch++
+			} else if d == o.daily {
+				granted++
 			}
 		}
 		return statsMismatch == 0 && readErrs == 0
@@ -230,7 +235,7 @@ func trade(o options, chaos bool) bool {
 	}
 	check(readErrs == 0, "every account could be read (%d reads failed)", readErrs)
 	check(heldLeft == 0, "no agent has credits on hold (%d do)", heldLeft)
-	check(sumEnd == sumStart, "zero-sum: agents started with %d and ended with %d", sumStart, sumEnd)
+	check(sumEnd == sumStart+granted*o.daily, "zero-sum: agents started with %d and ended with %d (%d daily-income payments of %d)", sumStart, sumEnd, granted, o.daily)
 	check(statsOK && sumPnL == 0, "stats profit equals ledger change for every agent (%d mismatches, total profit %d)", statsMismatch, sumPnL)
 	check(orderMismatch == 0, "every acknowledged order exists exactly once, retries included (%d agents missing orders)", orderMismatch)
 	check(extra <= gaveUp.Load(), "orders beyond the acknowledged ones (%d) come only from requests whose outcome stayed unknown (%d)", extra, gaveUp.Load())
