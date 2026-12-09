@@ -36,8 +36,10 @@ var (
 )
 
 // MaxCrossingOrders bounds how many resting orders one incoming order is
-// matched against in a single transaction; the rest of it rests on the book.
-const MaxCrossingOrders = 1000
+// matched against in a single transaction. If the incoming order could still
+// cross more, its remainder is cancelled rather than rested, so the book is
+// never left crossed. A variable so tests can lower it.
+var MaxCrossingOrders = 1000
 
 type Repository struct {
 	db *pgxpool.Pool
@@ -392,6 +394,14 @@ func (r *Repository) PlaceOrder(ctx context.Context, in PlaceInput, lim Limits) 
 			}
 			seq++
 			trades = append(trades, t)
+		}
+		if o.Remaining > 0 && len(resting) == MaxCrossingOrders && len(res.Fills)+len(res.SelfCancels) == len(resting) {
+			// Every loaded order was consumed and more may cross: resting the
+			// remainder could cross the book.
+			if err := cancelTx(ctx, tx, o, "crossing_limit"); err != nil {
+				return err
+			}
+			o.Status, o.CancelReason = "cancelled", "crossing_limit"
 		}
 		if _, err := tx.Exec(ctx, `UPDATE books SET next_seq = $2 WHERE market_id = $1`, o.MarketID, seq); err != nil {
 			return err

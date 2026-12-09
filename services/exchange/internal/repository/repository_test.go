@@ -376,3 +376,24 @@ func TestConcurrentRegistrations(t *testing.T) {
 	wg.Wait()
 	assertInvariants(t, repo)
 }
+
+// An order that would cross more resting orders than one transaction matches
+// cancels its remainder instead of resting on a crossed book.
+func TestCrossingLimitNeverLeavesTheBookCrossed(t *testing.T) {
+	old := repository.MaxCrossingOrders
+	repository.MaxCrossingOrders = 2
+	defer func() { repository.MaxCrossingOrders = old }()
+	repo, m := setup(t, "a", "b")
+	for i := 0; i < 3; i++ {
+		place(t, repo, "a", m, matching.BuyNo, 50, 1) // asks at YES 50
+	}
+	o, trades := place(t, repo, "b", m, matching.BuyYes, 60, 5)
+	if len(trades) != 2 || o.Status != "cancelled" || o.CancelReason != "crossing_limit" {
+		t.Fatalf("trades=%d order=%+v", len(trades), o)
+	}
+	b, _ := repo.GetBook(context.Background(), m, 10)
+	if len(b.Bids) > 0 && len(b.Asks) > 0 && b.Bids[0].Price >= b.Asks[0].Price {
+		t.Fatalf("book crossed: %+v / %+v", b.Bids, b.Asks)
+	}
+	assertInvariants(t, repo)
+}

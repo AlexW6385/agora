@@ -145,6 +145,9 @@ of markets in parallel. Each fill gets a per-market sequence number. A partition
 in-memory engine would be faster; the row-lock design is simpler to make crash-safe and fast
 enough for agents (measured in benchmarks).
 
+One transaction matches an incoming order against at most 1,000 resting orders; if more could still
+cross, the remainder is cancelled instead of resting, so the book is never left crossed.
+
 Self-trades are prevented (an incoming order never matches the same agent's resting order; the
 resting order is cancelled instead). Orders are idempotent by `(agent, client_order_id)`: a retry
 returns the original order.
