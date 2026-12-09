@@ -330,11 +330,11 @@ func (r *Repository) PlaceOrder(ctx context.Context, in PlaceInput, lim Limits) 
 		if o.Remaining == 0 {
 			o.Status = "filled"
 		}
-		if _, err := tx.Exec(ctx, `
+		if err := tx.QueryRow(ctx, `
 			INSERT INTO orders (id, agent_id, client_order_id, market_id, kind, side, limit_price, book_price, quantity, remaining, status, seq)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING created_at`,
 			o.ID, o.AgentID, o.ClientOrderID, o.MarketID, string(o.Kind), side(o.Kind), o.LimitPrice, o.BookPrice,
-			o.Quantity, o.Remaining, o.Status, o.Seq); err != nil {
+			o.Quantity, o.Remaining, o.Status, o.Seq).Scan(&o.CreatedAt); err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 				return fmt.Errorf("%w: duplicate client_order_id", ErrInvalid)

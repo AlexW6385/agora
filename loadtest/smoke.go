@@ -52,7 +52,7 @@ func smoke(o options) bool {
 	check(dup.body["created"] == false, "replaying carol's order changes nothing")
 	a, _, _ := balance(b, carol)
 	check(a == stakeCarol-400, "carol paid 40 per NO share (100-60), not her limit 45 (balance %d)", a)
-	check(order(bob, "b2", "buy_yes", 99, 100000).code == http.StatusConflict, "an order bob cannot afford is rejected")
+	check(order(bob, "b2", "buy_yes", 99, 5000).code == http.StatusConflict, "an order bob cannot afford is rejected")
 
 	check(waitFor(15*time.Second, func() bool {
 		r := call("POST", b+"/v1/markets/"+m1+"/propose", alice.key, map[string]any{"outcome": "YES"})
