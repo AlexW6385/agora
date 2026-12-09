@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log/slog"
 	"time"
 
 	marketsv1 "github.com/AlexW6385/agora/gen/markets/v1"
@@ -9,7 +10,6 @@ import (
 	"github.com/AlexW6385/agora/internal/platform/grpcx"
 	"github.com/AlexW6385/agora/services/ingest/internal/feed"
 	"github.com/AlexW6385/agora/services/ingest/internal/resolver"
-	"log/slog"
 )
 
 func main() {

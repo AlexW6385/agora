@@ -35,12 +35,10 @@ smoke:
 	go run ./loadtest smoke
 
 verify:
-	go run ./loadtest verify
+	kubectl -n agora run reconcile-once --image=agora:dev --restart=Never --command -- reconciler -once
 
 bench:
-	go run ./loadtest oversell -orders 1000 -units 100
-	go run ./loadtest flashsale -orders 5000 -units 100
-	go run ./loadtest checkout -c 50 -d 30s
+	go run ./loadtest trade -agents 200 -markets 20 -c 64 -d 60s
 
 chaos:
-	go run ./loadtest chaos -c 20 -d 60s
+	go run ./loadtest chaos -agents 100 -markets 10 -c 32 -d 60s
