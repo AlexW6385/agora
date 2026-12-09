@@ -2,32 +2,38 @@
 # observability and Toxiproxy.  kubectl apply -k deploy/k8s/dev
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: order-system
+namespace: agora
 resources:
   - namespace.yaml
   - ../base
   - infra.yaml
   - ../../observability
 patches:
-  # Route order-service's dependencies through Toxiproxy for chaos tests, and
-  # retry stuck orders quickly.
-  - target: {kind: Deployment, name: order-service}
+  # The gateway reaches the exchange through Toxiproxy so chaos tests can
+  # delay or cut its calls; with no toxics it passes traffic unchanged.
+  - target: {kind: Deployment, name: gateway}
     patch: |
-      - op: replace
-        path: /spec/template/spec/containers/0/env/1/value
-        value: toxiproxy:21052
       - op: replace
         path: /spec/template/spec/containers/0/env/2/value
-        value: toxiproxy:21053
-      - op: add
-        path: /spec/template/spec/containers/0/env/-
-        value: {name: RECOVERY_PAYMENT_RETRY_AFTER, value: 3s}
-      - op: add
-        path: /spec/template/spec/containers/0/env/-
-        value: {name: RECOVERY_PENDING_TIMEOUT, value: 20s}
-  # The load tests run from one address, so the per-IP limiter is off here.
-  - target: {kind: ConfigMap, name: order-system-config}
+        value: toxiproxy:21061
+  # The load tests run from one address and register many agents, and
+  # markets need short clocks to settle inside a CI run.
+  - target: {kind: ConfigMap, name: agora-config}
     patch: |
       - op: replace
-        path: /data/RATE_LIMIT_PER_MINUTE
+        path: /data/AGENT_PER_MINUTE
         value: "0"
+      - op: replace
+        path: /data/REGISTER_PER_HOUR
+        value: "0"
+      - op: replace
+        path: /data/DISPUTE_WINDOW
+        value: 5s
+      - op: add
+        path: /data/MIN_HORIZON
+        value: 5s
+      # Daily income is checked hourly here so it cannot land mid-test and
+      # blur the zero-sum check; it is still paid once per agent per day.
+      - op: add
+        path: /data/DAILY_INCOME_CHECK
+        value: 1h

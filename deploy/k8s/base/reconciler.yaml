@@ -1,26 +1,35 @@
-# Checks every 10 minutes that orders, payments and the ledger agree. A
-# failed Job means a mismatch (see its logs) or that the check could not run.
-apiVersion: batch/v1
-kind: CronJob
+apiVersion: apps/v1
+kind: Deployment
 metadata:
   name: reconciler
+  labels: {app: reconciler}
 spec:
-  schedule: "*/10 * * * *"
-  concurrencyPolicy: Forbid
-  jobTemplate:
+  replicas: 1
+  selector:
+    matchLabels: {app: reconciler}
+  template:
+    metadata:
+      labels: {app: reconciler}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
     spec:
-      backoffLimit: 0
-      template:
-        spec:
-          restartPolicy: Never
-          enableServiceLinks: false
-          containers:
-            - name: reconciler
-              image: order-system:dev
-              command: [reconciler]
-              imagePullPolicy: IfNotPresent
-              envFrom:
-                - configMapRef: {name: order-system-config}
-              env:
-                - {name: ORDER_GRPC_ADDR, value: "dns:///order-service:50051"}
-                - {name: PAYMENT_GRPC_ADDR, value: "dns:///payment-service:50053"}
+      terminationGracePeriodSeconds: 30
+      enableServiceLinks: false
+      containers:
+        - name: reconciler
+          image: agora:dev
+          command: [reconciler]
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: metrics, containerPort: 9090}
+          envFrom:
+            - configMapRef: {name: agora-config}
+          env:
+            - name: DATABASE_URL
+              valueFrom: {secretKeyRef: {name: agora-db, key: exchange}}
+            - {name: MARKETS_GRPC_ADDR, value: "dns:///markets:50062"}
+            - {name: RECONCILE_INTERVAL, value: "30s"}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 256Mi}

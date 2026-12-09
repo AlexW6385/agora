@@ -8,7 +8,7 @@ test:
 
 # Needs Postgres and Redis, e.g. from `make up`.
 test-integration:
-	TEST_DATABASE_URL=postgres://orders:orders@localhost:5432/postgres?sslmode=disable \
+	TEST_DATABASE_URL=postgres://agora:agora@localhost:5432/postgres?sslmode=disable \
 	TEST_REDIS_ADDR=localhost:6379 go test -race ./...
 
 up:
@@ -25,7 +25,7 @@ logs:
 
 # Deploy to the current kubectl context (for example a kind cluster).
 k8s-up:
-	docker build -t order-system:dev .
+	docker build -t agora:dev .
 	kubectl apply -k deploy/k8s/dev
 
 k8s-down:

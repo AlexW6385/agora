@@ -1,6 +1,6 @@
 {
-  "uid": "order-system",
-  "title": "Order System",
+  "uid": "agora",
+  "title": "Agora",
   "schemaVersion": 39,
   "time": {
     "from": "now-30m",
@@ -118,7 +118,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Order transitions per second",
+      "title": "Orders accepted per second by kind",
       "datasource": {
         "uid": "prometheus"
       },
@@ -130,8 +130,8 @@
       },
       "targets": [
         {
-          "expr": "sum by (status) (rate(order_transitions_total[1m]))",
-          "legendFormat": "{{status}}",
+          "expr": "sum by (kind) (rate(exchange_orders_total[1m]))",
+          "legendFormat": "",
           "refId": "A"
         }
       ],
@@ -145,7 +145,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Saga step outcomes",
+      "title": "Fills per second by kind (mint, transfer, burn)",
       "datasource": {
         "uid": "prometheus"
       },
@@ -157,8 +157,8 @@
       },
       "targets": [
         {
-          "expr": "sum by (step, outcome) (rate(saga_step_outcomes_total[1m]))",
-          "legendFormat": "{{step}} {{outcome}}",
+          "expr": "sum by (kind) (rate(exchange_trades_total[1m]))",
+          "legendFormat": "",
           "refId": "A"
         }
       ],
@@ -199,7 +199,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Recovery worker actions",
+      "title": "Positions settled per second",
       "datasource": {
         "uid": "prometheus"
       },
@@ -211,8 +211,8 @@
       },
       "targets": [
         {
-          "expr": "sum by (action) (rate(recovery_actions_total[1m]))",
-          "legendFormat": "{{action}}",
+          "expr": "sum(rate(exchange_settled_positions_total[1m]))",
+          "legendFormat": "",
           "refId": "A"
         }
       ],
@@ -226,7 +226,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Outbox backlog and oldest event",
+      "title": "Reconciler: broken invariants and market drift",
       "datasource": {
         "uid": "prometheus"
       },
@@ -238,13 +238,13 @@
       },
       "targets": [
         {
-          "expr": "max(outbox_backlog_events)",
-          "legendFormat": "backlog",
+          "expr": "sum by (rule) (reconcile_violations)",
+          "legendFormat": "",
           "refId": "A"
         },
         {
-          "expr": "max(outbox_oldest_pending_seconds)",
-          "legendFormat": "oldest (s)",
+          "expr": "max by (kind) (reconcile_market_drift)",
+          "legendFormat": "",
           "refId": "B"
         }
       ],
@@ -344,7 +344,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Stock reservations by result (flash-sale gate included)",
+      "title": "Feed market resolutions",
       "datasource": {
         "uid": "prometheus"
       },
@@ -356,8 +356,8 @@
       },
       "targets": [
         {
-          "expr": "sum by (result) (rate(stock_reservations_total[1m]))",
-          "legendFormat": "{{result}}",
+          "expr": "sum by (result) (rate(ingest_resolutions_total[5m]))",
+          "legendFormat": "",
           "refId": "A"
         }
       ],
@@ -371,7 +371,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Payments: charges, refunds, replays",
+      "title": "Rate-limited requests by limiter",
       "datasource": {
         "uid": "prometheus"
       },
@@ -383,19 +383,9 @@
       },
       "targets": [
         {
-          "expr": "sum by (status) (rate(payments_charges_total[1m]))",
-          "legendFormat": "charge {{status}}",
+          "expr": "sum by (limiter) (rate(http_rate_limited_total[1m]))",
+          "legendFormat": "",
           "refId": "A"
-        },
-        {
-          "expr": "sum(rate(payments_refunds_total[1m]))",
-          "legendFormat": "refund",
-          "refId": "B"
-        },
-        {
-          "expr": "sum by (operation) (rate(payments_replays_total[1m]))",
-          "legendFormat": "replay {{operation}}",
-          "refId": "C"
         }
       ],
       "gridPos": {

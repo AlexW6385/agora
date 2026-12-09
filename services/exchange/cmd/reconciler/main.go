@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"os"
 	"time"
 
 	marketsv1 "github.com/AlexW6385/agora/gen/markets/v1"
@@ -44,6 +45,16 @@ func main() {
 	defer conn.Close()
 	markets := marketsv1.NewMarketsServiceClient(conn)
 
+	// -once: one pass, exit status 1 on any violation (CI and ad-hoc audits).
+	if len(os.Args) > 1 && os.Args[1] == "-once" {
+		found, err := passCount(ctx, repo, markets)
+		app.Must("reconcile", err)
+		if found > 0 {
+			os.Exit(1)
+		}
+		slog.Info("reconcile: books are consistent")
+		return
+	}
 	t := time.NewTicker(config.Duration("RECONCILE_INTERVAL", time.Minute))
 	defer t.Stop()
 	for {
@@ -61,9 +72,17 @@ func main() {
 }
 
 func pass(ctx context.Context, repo *repository.Repository, markets marketsv1.MarketsServiceClient) error {
+	_, err := passCount(ctx, repo, markets)
+	return err
+}
+
+// passCount returns the number of broken invariants plus markets missing a
+// book. Resolved-but-unsettled markets are reported but not counted: they
+// are normal while events are in flight.
+func passCount(ctx context.Context, repo *repository.Repository, markets marketsv1.MarketsServiceClient) (int, error) {
 	vs, err := repo.CheckInvariants(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	counts := map[string]int{}
 	for _, v := range vs {
@@ -82,7 +101,7 @@ func pass(ctx context.Context, repo *repository.Repository, markets marketsv1.Ma
 	for {
 		page, err := markets.ListMarkets(ctx, &marketsv1.ListMarketsRequest{Limit: 200, PageToken: token})
 		if err != nil {
-			return err
+			return 0, err
 		}
 		ids := make([]string, 0, len(page.Markets))
 		for _, m := range page.Markets {
@@ -90,7 +109,7 @@ func pass(ctx context.Context, repo *repository.Repository, markets marketsv1.Ma
 		}
 		books, err := repo.BookStatuses(ctx, ids)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		for _, m := range page.Markets {
 			st, ok := books[m.Id]
@@ -111,5 +130,5 @@ func pass(ctx context.Context, repo *repository.Repository, markets marketsv1.Ma
 	if len(vs) > 0 || unsettled > 0 || missing > 0 {
 		slog.WarnContext(ctx, "reconcile found differences", "violations", len(vs), "resolved_not_settled", unsettled, "missing_book", missing)
 	}
-	return nil
+	return len(vs) + missing, nil
 }

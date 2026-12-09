@@ -1,6 +1,6 @@
 apiVersion: 1
 providers:
-  - name: order-system
+  - name: agora
     type: file
     options:
       path: /var/lib/grafana/dashboards

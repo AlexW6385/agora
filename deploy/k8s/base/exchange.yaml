@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: exchange
+  labels: {app: exchange}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: exchange}
+  template:
+    metadata:
+      labels: {app: exchange}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+    spec:
+      terminationGracePeriodSeconds: 30
+      enableServiceLinks: false
+      containers:
+        - name: exchange
+          image: agora:dev
+          command: [exchange]
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: grpc, containerPort: 50061}
+            - {name: metrics, containerPort: 9090}
+          envFrom:
+            - configMapRef: {name: agora-config}
+          env:
+            - name: DATABASE_URL
+              valueFrom: {secretKeyRef: {name: agora-db, key: exchange}}
+          readinessProbe:
+            grpc: {port: 50061}
+            periodSeconds: 5
+          livenessProbe:
+            grpc: {port: 50061}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: exchange
+spec:
+  clusterIP: None   # headless: gRPC clients resolve every pod and balance round-robin
+  selector: {app: exchange}
+  ports:
+    - {name: grpc, port: 50061}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: exchange
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: exchange}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: exchange
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: exchange}

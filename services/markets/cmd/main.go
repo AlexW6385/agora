@@ -39,6 +39,7 @@ func main() {
 		ProposalTimeout: config.Duration("PROPOSAL_TIMEOUT", 7*24*time.Hour),
 		MaxOpenMarkets:  config.Int("MAX_OPEN_MARKETS", 20),
 		MaxHorizon:      config.Duration("MAX_HORIZON", 365*24*time.Hour),
+		MinHorizon:      config.Duration("MIN_HORIZON", time.Minute),
 		FeedHosts:       config.CSV("FEED_HOSTS", "api.coingecko.com,api.open-meteo.com"),
 	})
 

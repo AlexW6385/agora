@@ -1,34 +1,39 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: api-gateway
-  labels: {app: api-gateway}
+  name: gateway
+  labels: {app: gateway}
 spec:
   replicas: 2
   selector:
-    matchLabels: {app: api-gateway}
+    matchLabels: {app: gateway}
   template:
     metadata:
-      labels: {app: api-gateway}
+      labels: {app: gateway}
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9090"
     spec:
       terminationGracePeriodSeconds: 30
-      enableServiceLinks: false  # no Docker-link env vars (they clash with config like API_GATEWAY_PORT)
+      enableServiceLinks: false
       containers:
-        - name: api-gateway
-          image: order-system:dev
-          command: [api-gateway]
+        - name: gateway
+          image: agora:dev
+          command: [gateway]
           imagePullPolicy: IfNotPresent
           ports:
             - {name: http, containerPort: 8080}
             - {name: metrics, containerPort: 9090}
           envFrom:
-            - configMapRef: {name: order-system-config}
+            - configMapRef: {name: agora-config}
           env:
-            - {name: ORDER_GRPC_ADDR, value: "dns:///order-service:50051"}
-            - {name: PRODUCT_GRPC_ADDR, value: "dns:///product-service:50052"}
+            - name: DATABASE_URL
+              valueFrom: {secretKeyRef: {name: agora-db, key: gateway}}
+            - name: ADMIN_TOKEN
+              valueFrom: {secretKeyRef: {name: agora-db, key: admin-token}}
+            - {name: EXCHANGE_GRPC_ADDR, value: "dns:///exchange:50061"}
+            - {name: MARKETS_GRPC_ADDR, value: "dns:///markets:50062"}
+            - {name: STATS_GRPC_ADDR, value: "dns:///stats:50063"}
           readinessProbe:
             httpGet: {path: /healthz, port: 8080}
             periodSeconds: 5
@@ -42,18 +47,18 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: api-gateway
+  name: gateway
 spec:
-  selector: {app: api-gateway}
+  selector: {app: gateway}
   ports:
     - {name: http, port: 8080}
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: api-gateway
+  name: gateway
 spec:
-  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: api-gateway}
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: gateway}
   minReplicas: 2
   maxReplicas: 6
   metrics:
@@ -65,8 +70,8 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: api-gateway
+  name: gateway
 spec:
   minAvailable: 1
   selector:
-    matchLabels: {app: api-gateway}
+    matchLabels: {app: gateway}

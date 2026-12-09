@@ -1,6 +1,26 @@
 groups:
-  - name: order-system
+  - name: agora
     rules:
+      - alert: InvariantBroken
+        expr: sum(reconcile_violations) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "The reconciler found a broken money or share invariant ({{ $value }}). Stop and read its logs."
+
+      - alert: ReconcilerNotRunning
+        expr: time() - reconcile_last_success_timestamp_seconds > 600
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: The reconciler has not completed a pass for 10 minutes.
+
+      - alert: MarketsNotSettling
+        expr: max(reconcile_market_drift{kind="resolved_not_settled"}) > 0
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: Resolved markets have not been paid out for 10 minutes; the exchange's market consumer may be stuck.
+
       - alert: HighErrorRate
         expr: |
           sum(rate(http_request_duration_seconds_count{status=~"5.."}[5m]))
@@ -15,21 +35,14 @@ groups:
         for: 2m
         labels: {severity: page}
         annotations:
-          summary: "order-service has stopped calling {{ $labels.target }}."
+          summary: "Calls to {{ $labels.target }} are failing fast."
 
-      - alert: OutboxBacklogGrowing
-        expr: outbox_oldest_pending_seconds > 60
+      - alert: OutboxLagHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(outbox_publish_lag_seconds_bucket[5m]))) > 5
         for: 5m
         labels: {severity: page}
         annotations:
-          summary: Order events are not reaching Kafka; stock and notifications are falling behind.
-
-      - alert: OrdersStuckInRecovery
-        expr: sum(rate(saga_step_outcomes_total{outcome="unknown"}[10m])) > 0 and sum(rate(recovery_actions_total[10m])) == 0
-        for: 15m
-        labels: {severity: ticket}
-        annotations:
-          summary: Saga steps end with unknown outcomes but the recovery worker settles none.
+          summary: Events take more than 5s to reach Kafka.
 
       - alert: ConsumerLagHigh
         expr: max by (group) (kafka_consumer_lag) > 1000
@@ -42,4 +55,4 @@ groups:
         expr: sum by (group) (increase(kafka_messages_consumed_total{outcome="dead_lettered"}[15m])) > 0
         labels: {severity: ticket}
         annotations:
-          summary: "{{ $labels.group }} moved messages to order.events.dlq."
+          summary: "{{ $labels.group }} moved messages to a dead-letter topic."

@@ -55,7 +55,7 @@ func sampleRatio() float64 {
 }
 
 // Tracer returns the tracer for hand-made spans (Kafka, background work).
-func Tracer() trace.Tracer { return otel.Tracer("order-system") }
+func Tracer() trace.Tracer { return otel.Tracer("agora") }
 
 // ServeMetrics serves /metrics (Prometheus) and /healthz on addr until ctx is
 // cancelled. gRPC services use this port only for metrics; their probes use

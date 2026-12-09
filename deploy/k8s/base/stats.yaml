@@ -1,15 +1,15 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: product-service
-  labels: {app: product-service}
+  name: stats
+  labels: {app: stats}
 spec:
   replicas: 2
   selector:
-    matchLabels: {app: product-service}
+    matchLabels: {app: stats}
   template:
     metadata:
-      labels: {app: product-service}
+      labels: {app: stats}
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9090"
@@ -17,23 +17,23 @@ spec:
       terminationGracePeriodSeconds: 30
       enableServiceLinks: false
       containers:
-        - name: product-service
-          image: order-system:dev
-          command: [product-service]
+        - name: stats
+          image: agora:dev
+          command: [stats]
           imagePullPolicy: IfNotPresent
           ports:
-            - {name: grpc, containerPort: 50052}
+            - {name: grpc, containerPort: 50063}
             - {name: metrics, containerPort: 9090}
           envFrom:
-            - configMapRef: {name: order-system-config}
+            - configMapRef: {name: agora-config}
           env:
-          - name: DATABASE_URL
-            valueFrom: {secretKeyRef: {name: order-system-db, key: product-service}}
+            - name: DATABASE_URL
+              valueFrom: {secretKeyRef: {name: agora-db, key: stats}}
           readinessProbe:
-            grpc: {port: 50052}
+            grpc: {port: 50063}
             periodSeconds: 5
           livenessProbe:
-            grpc: {port: 50052}
+            grpc: {port: 50063}
             initialDelaySeconds: 30
             periodSeconds: 10
           resources:
@@ -43,19 +43,19 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: product-service
+  name: stats
 spec:
-  clusterIP: None   # headless: clients resolve every pod and balance round-robin
-  selector: {app: product-service}
+  clusterIP: None   # headless: gRPC clients resolve every pod and balance round-robin
+  selector: {app: stats}
   ports:
-    - {name: grpc, port: 50052}
+    - {name: grpc, port: 50063}
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: product-service
+  name: stats
 spec:
-  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: product-service}
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: stats}
   minReplicas: 2
   maxReplicas: 6
   metrics:
@@ -67,8 +67,8 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: product-service
+  name: stats
 spec:
   minAvailable: 1
   selector:
-    matchLabels: {app: product-service}
+    matchLabels: {app: stats}

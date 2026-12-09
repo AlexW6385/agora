@@ -35,6 +35,7 @@ type Config struct {
 	ProposalTimeout time.Duration // closed markets with no answer by then resolve INVALID
 	MaxOpenMarkets  int
 	MaxHorizon      time.Duration
+	MinHorizon      time.Duration // shortest allowed time to close; default a minute
 	// FeedHosts lists the hosts feed markets may read from. Agents choose
 	// the URL, so the ingest service must never be pointed anywhere else.
 	FeedHosts []string
@@ -73,8 +74,12 @@ func (s *Service) Create(ctx context.Context, m repository.Market) (repository.M
 		return m, false, fmt.Errorf("%w: resolution must be creator, oracle or feed", ErrInvalid)
 	}
 	now := s.cfg.Now()
-	if m.CloseAt.Before(now.Add(time.Minute)) || (s.cfg.MaxHorizon > 0 && m.CloseAt.After(now.Add(s.cfg.MaxHorizon))) {
-		return m, false, fmt.Errorf("%w: close_at must be between a minute and %s from now", ErrInvalid, s.cfg.MaxHorizon)
+	minH := s.cfg.MinHorizon
+	if minH <= 0 {
+		minH = time.Minute
+	}
+	if m.CloseAt.Before(now.Add(minH)) || (s.cfg.MaxHorizon > 0 && m.CloseAt.After(now.Add(s.cfg.MaxHorizon))) {
+		return m, false, fmt.Errorf("%w: close_at must be between %s and %s from now", ErrInvalid, minH, s.cfg.MaxHorizon)
 	}
 	if m.Resolution == "feed" {
 		if m.Feed == nil || m.Feed.Source != "http_json" || m.Feed.Ref == "" || !feedOps[m.Feed.Op] {

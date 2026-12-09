@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingest
+  labels: {app: ingest}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: ingest}
+  template:
+    metadata:
+      labels: {app: ingest}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+    spec:
+      terminationGracePeriodSeconds: 30
+      enableServiceLinks: false
+      containers:
+        - name: ingest
+          image: agora:dev
+          command: [ingest]
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: metrics, containerPort: 9090}
+          envFrom:
+            - configMapRef: {name: agora-config}
+          env:
+            - {name: MARKETS_GRPC_ADDR, value: "dns:///markets:50062"}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 256Mi}

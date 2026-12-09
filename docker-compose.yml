@@ -1,30 +1,34 @@
-# Local stack: the five services, their infrastructure, and the observability
-# tools. order-service reaches product and payment through Toxiproxy, which
-# passes traffic through untouched until a chaos test adds faults.
+# Local stack: the services, their infrastructure, and the observability
+# tools. The gateway reaches the exchange through Toxiproxy, which passes
+# traffic through untouched until a chaos test adds faults.
 x-service: &service
-  image: order-system:dev
+  image: agora:dev
   restart: unless-stopped
   environment: &env
     KAFKA_BROKERS: kafka:9092
     REDIS_ADDR: redis:6379
     OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
     OTEL_EXPORTER_OTLP_INSECURE: "true"
-
-x-pg: &pg postgres://orders:orders@postgres:5432
+    MIN_HORIZON: 5s
+    DAILY_INCOME_CHECK: 1h
+  depends_on:
+    postgres: {condition: service_healthy}
+    kafka: {condition: service_healthy}
 
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: orders
-      POSTGRES_PASSWORD: orders
+      POSTGRES_USER: agora
+      POSTGRES_PASSWORD: agora
       POSTGRES_DB: postgres
+    command: ["postgres", "-c", "max_connections=300"]
     ports: ["5432:5432"]
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./deploy/postgres/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U orders"]
+      test: ["CMD-SHELL", "pg_isready -U agora"]
       interval: 5s
       retries: 20
 
@@ -81,84 +85,65 @@ services:
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/order-system.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/agora.json
     volumes:
       - ./deploy/observability/grafana/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
       - ./deploy/observability/grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
-      - ./deploy/observability/grafana/order-system.json:/var/lib/grafana/dashboards/order-system.json:ro
+      - ./deploy/observability/grafana/agora.json:/var/lib/grafana/dashboards/agora.json:ro
 
-  # Builds the shared image used by every service below.
-  image:
-    image: order-system:dev
-    build: .
-    command: ["true"]
-    restart: "no"
-
-  api-gateway:
+  gateway:
     <<: *service
-    command: api-gateway
+    build: .
+    command: gateway
     ports: ["8080:8080"]
     environment:
       <<: *env
-      ORDER_GRPC_ADDR: dns:///order-service:50051
-      PRODUCT_GRPC_ADDR: dns:///product-service:50052
-      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}
-    depends_on: [order-service, product-service, redis]
+      DATABASE_URL: postgres://agora:agora@postgres:5432/gateway?sslmode=disable
+      EXCHANGE_GRPC_ADDR: toxiproxy:21061
+      MARKETS_GRPC_ADDR: dns:///markets:50062
+      STATS_GRPC_ADDR: dns:///stats:50063
+      ADMIN_TOKEN: dev-admin-token
+      AGENT_PER_MINUTE: "0"
+      REGISTER_PER_HOUR: "0"
 
-  order-service:
+  exchange:
     <<: *service
-    command: order-service
+    command: exchange
     environment:
       <<: *env
-      DATABASE_URL: postgres://orders:orders@postgres:5432/orders?sslmode=disable
-      PRODUCT_GRPC_ADDR: toxiproxy:21052
-      PAYMENT_GRPC_ADDR: toxiproxy:21053
-      ORDER_PAYMENT_WINDOW: ${ORDER_PAYMENT_WINDOW:-15m}
-    depends_on:
-      postgres: {condition: service_healthy}
-      kafka: {condition: service_healthy}
+      DATABASE_URL: postgres://agora:agora@postgres:5432/exchange?sslmode=disable
 
-  product-service:
+  markets:
     <<: *service
-    command: product-service
+    command: markets
     environment:
       <<: *env
-      DATABASE_URL: postgres://orders:orders@postgres:5432/products?sslmode=disable
-    depends_on:
-      postgres: {condition: service_healthy}
-      kafka: {condition: service_healthy}
-      redis: {condition: service_healthy}
+      DATABASE_URL: postgres://agora:agora@postgres:5432/markets?sslmode=disable
+      EXCHANGE_GRPC_ADDR: dns:///exchange:50061
+      DISPUTE_WINDOW: 5s
 
-  payment-service:
+  stats:
     <<: *service
-    command: payment-service
+    command: stats
     environment:
       <<: *env
-      DATABASE_URL: postgres://orders:orders@postgres:5432/payments?sslmode=disable
-      PAYMENT_DECLINE_ABOVE_CENTS: ${PAYMENT_DECLINE_ABOVE_CENTS:-100000}
-      PAYMENT_FAULT_RATE: ${PAYMENT_FAULT_RATE:-0}
-    depends_on:
-      postgres: {condition: service_healthy}
+      DATABASE_URL: postgres://agora:agora@postgres:5432/stats?sslmode=disable
 
-  notification-service:
+  ingest:
     <<: *service
-    command: notification-service
+    command: ingest
     environment:
       <<: *env
-      DATABASE_URL: postgres://orders:orders@postgres:5432/notifications?sslmode=disable
-    depends_on:
-      postgres: {condition: service_healthy}
-      kafka: {condition: service_healthy}
+      MARKETS_GRPC_ADDR: dns:///markets:50062
 
-  # docker compose run --rm reconciler
   reconciler:
-    image: order-system:dev
+    <<: *service
     command: reconciler
-    profiles: [tools]
     environment:
       <<: *env
-      ORDER_GRPC_ADDR: dns:///order-service:50051
-      PAYMENT_GRPC_ADDR: dns:///payment-service:50053
+      DATABASE_URL: postgres://agora:agora@postgres:5432/exchange?sslmode=disable
+      MARKETS_GRPC_ADDR: dns:///markets:50062
+      RECONCILE_INTERVAL: 30s
 
 volumes:
   postgres_data:

@@ -6,10 +6,10 @@ metadata:
   name: postgres-init
 data:
   init-databases.sql: |
-    CREATE DATABASE products;
-    CREATE DATABASE orders;
-    CREATE DATABASE payments;
-    CREATE DATABASE notifications;
+    CREATE DATABASE gateway;
+    CREATE DATABASE exchange;
+    CREATE DATABASE markets;
+    CREATE DATABASE stats;
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -29,13 +29,13 @@ spec:
           image: postgres:16-alpine
           args: ["-c", "max_connections=300"]
           env:
-            - {name: POSTGRES_USER, value: orders}
-            - {name: POSTGRES_PASSWORD, value: orders}
+            - {name: POSTGRES_USER, value: agora}
+            - {name: POSTGRES_PASSWORD, value: agora}
             - {name: POSTGRES_DB, value: postgres}
           ports:
             - containerPort: 5432
           readinessProbe:
-            exec: {command: [pg_isready, -U, orders]}
+            exec: {command: [pg_isready, -U, agora]}
             periodSeconds: 5
           volumeMounts:
             - {name: init, mountPath: /docker-entrypoint-initdb.d}
@@ -135,7 +135,7 @@ spec:
   ports:
     - port: 9092
 ---
-# Fault injection between order-service and its dependencies. With no
+# Fault injection between the gateway and the exchange. With no
 # toxics configured it passes traffic through unchanged.
 apiVersion: v1
 kind: ConfigMap
@@ -144,8 +144,7 @@ metadata:
 data:
   toxiproxy.json: |
     [
-      {"name": "product", "listen": "0.0.0.0:21052", "upstream": "product-service:50052", "enabled": true},
-      {"name": "payment", "listen": "0.0.0.0:21053", "upstream": "payment-service:50053", "enabled": true}
+      {"name": "exchange", "listen": "0.0.0.0:21061", "upstream": "exchange:50061", "enabled": true}
     ]
 ---
 apiVersion: apps/v1
@@ -166,8 +165,7 @@ spec:
           args: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
           ports:
             - {name: api, containerPort: 8474}
-            - {name: product, containerPort: 21052}
-            - {name: payment, containerPort: 21053}
+            - {name: exchange, containerPort: 21061}
           volumeMounts:
             - {name: config, mountPath: /config}
       volumes:
@@ -182,5 +180,4 @@ spec:
   selector: {app: toxiproxy}
   ports:
     - {name: api, port: 8474}
-    - {name: product, port: 21052}
-    - {name: payment, port: 21053}
+    - {name: exchange, port: 21061}

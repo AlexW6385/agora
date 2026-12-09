@@ -4,9 +4,9 @@ global:
 rule_files:
   - /etc/prometheus/alerts.yml
 scrape_configs:
-  - job_name: order-system
+  - job_name: agora
     dns_sd_configs:
-      - names: [api-gateway, order-service, product-service, payment-service, notification-service]
+      - names: [gateway, exchange, markets, stats, ingest, reconciler]
         type: A
         port: 9090
     relabel_configs:

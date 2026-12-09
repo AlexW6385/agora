@@ -1,213 +1,110 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"sync"
 	"time"
 )
 
-// smoke exercises every API path once and checks the behaviour a client sees,
-// including effects that arrive asynchronously through Kafka.
-func smoke(ctx context.Context, o options) bool {
-	fmt.Printf("smoke: %s\n", o.base)
-	ok := true
-	run := func(name string, fn func() error) {
-		err := fn()
-		ok = check(err == nil, "%s%s", name, errSuffix(err)) && ok
+// smoke walks every feature once: registration and auth, a creator market
+// traded and settled, an oracle market proposed, disputed and decided with
+// bonds moving, the stats read model, and the MCP interface.
+func smoke(o options) bool {
+	b := o.base
+	fmt.Println("smoke: registration and auth")
+	alice, err := register(b, "alice")
+	if !check(err == nil, "register alice %v", err) {
+		return false
 	}
-	if !waitFor(60*time.Second, func() bool { code, _ := get(o.base + "/products"); return code == http.StatusOK }) {
-		return check(false, "gateway answers /products")
+	bob, _ := register(b, "bob")
+	carol, _ := register(b, "carol")
+	avail, held, _ := balance(b, bob)
+	check(avail >= 10000 && held == 0, "starting stake paid (bob has %d available)", avail)
+	stakeBob, stakeCarol := avail, func() int64 { a, _, _ := balance(b, carol); return a }()
+	check(call("GET", b+"/v1/me", "", nil).code == http.StatusUnauthorized, "no key is rejected")
+	check(call("GET", b+"/v1/me", bob.key+"x", nil).code == http.StatusUnauthorized, "a wrong key is rejected")
+
+	fmt.Println("smoke: creator market")
+	closeAt := time.Now().Add(8 * time.Second).UTC().Format(time.RFC3339)
+	r := call("POST", b+"/v1/markets", alice.key, map[string]any{
+		"question": "Will alice finish the smoke test today?", "resolution": "creator", "close_at": closeAt, "category": "personal",
+	}, "Idempotency-Key", "smoke-m1")
+	if !check(r.code == http.StatusCreated, "alice creates a market: %s", r) {
+		return false
 	}
+	m1 := r.body["id"].(string)
+	again := call("POST", b+"/v1/markets", alice.key, map[string]any{
+		"question": "Will alice finish the smoke test today?", "resolution": "creator", "close_at": closeAt,
+	}, "Idempotency-Key", "smoke-m1")
+	check(again.body["id"] == m1, "a retried create returns the same market")
+	check(waitFor(10*time.Second, func() bool { return bookStatus(b, bob, m1) == "open" }), "the exchange opened a book from market.created")
 
-	run("create and pay an order", func() error {
-		before := stockOf(o.base, "prod-coffee-001")
-		created := mustCreate(o.base, "smoke@example.com", "prod-coffee-001", 2)
-		if created.Status != "stock_reserved" {
-			return fmt.Errorf("status %s", created.Status)
-		}
-		// The catalog is cached; invalidation makes the change visible quickly.
-		if !waitFor(10*time.Second, func() bool { return stockOf(o.base, "prod-coffee-001") == before-2 }) {
-			return fmt.Errorf("stock did not drop by 2 from %d", before)
-		}
-		code, paid, _, _ := payOrder(o.base, created.ID)
-		if code != http.StatusOK || paid.Status != "paid" {
-			return fmt.Errorf("pay: %d %s", code, paid.Status)
-		}
-		code, again, _, _ := call(http.MethodPost, o.base+"/orders/"+created.ID+"/pay", "different-key", nil)
-		if code != http.StatusOK || again.Status != "paid" {
-			return fmt.Errorf("repeat pay: %d %s", code, again.Status)
-		}
-		return nil
-	})
-
-	run("10 concurrent pays end in one paid order", func() error {
-		created := mustCreate(o.base, "smoke@example.com", "prod-mug-003", 1)
-		var wg sync.WaitGroup
-		for i := 0; i < 10; i++ {
-			wg.Add(1)
-			go func(i int) {
-				defer wg.Done()
-				_, _, _, _ = call(http.MethodPost, o.base+"/orders/"+created.ID+"/pay", fmt.Sprintf("race-%d", i), nil)
-			}(i)
-		}
-		wg.Wait()
-		if s := statusOf(o.base, created.ID); s != "paid" {
-			return fmt.Errorf("status %s", s)
-		}
-		return nil
-	})
-
-	run("cancel releases stock through order.cancelled", func() error {
-		before := stockOf(o.base, "prod-tea-002")
-		created := mustCreate(o.base, "smoke@example.com", "prod-tea-002", 3)
-		code, cancelled, _, _ := call(http.MethodPost, o.base+"/orders/"+created.ID+"/cancel", "", nil)
-		if code != http.StatusOK || cancelled.Status != "cancelled" {
-			return fmt.Errorf("cancel: %d %s", code, cancelled.Status)
-		}
-		if !waitFor(30*time.Second, func() bool { return stockOf(o.base, "prod-tea-002") == before }) {
-			return fmt.Errorf("stock not released")
-		}
-		if code, _, _, _ := payOrder(o.base, created.ID); code != http.StatusConflict {
-			return fmt.Errorf("paying a cancelled order: %d, want 409", code)
-		}
-		return nil
-	})
-
-	run("refund returns money and stock through order.refunded", func() error {
-		before := stockOf(o.base, "prod-notebook-005")
-		created := mustCreate(o.base, "smoke@example.com", "prod-notebook-005", 2)
-		if code, _, _, _ := payOrder(o.base, created.ID); code != http.StatusOK {
-			return fmt.Errorf("pay: %d", code)
-		}
-		code, refunded, _, _ := call(http.MethodPost, o.base+"/orders/"+created.ID+"/refund", "", nil)
-		if code != http.StatusOK || refunded.Status != "refunded" {
-			return fmt.Errorf("refund: %d %s", code, refunded.Status)
-		}
-		if !waitFor(30*time.Second, func() bool { return stockOf(o.base, "prod-notebook-005") == before }) {
-			return fmt.Errorf("stock not returned")
-		}
-		if code, again, _, _ := call(http.MethodPost, o.base+"/orders/"+created.ID+"/refund", "", nil); code != http.StatusOK || again.Status != "refunded" {
-			return fmt.Errorf("repeat refund: %d %s", code, again.Status)
-		}
-		return nil
-	})
-
-	run("large payment is declined and stock released", func() error {
-		before := stockOf(o.base, "prod-keyboard-007")
-		created := mustCreate(o.base, "smoke@example.com", "prod-keyboard-007", 17) // above the decline limit
-		if _, paid, _, _ := payOrder(o.base, created.ID); paid.Status != "failed" {
-			return fmt.Errorf("status %s, want failed", paid.Status)
-		}
-		if !waitFor(30*time.Second, func() bool { return stockOf(o.base, "prod-keyboard-007") == before }) {
-			return fmt.Errorf("stock not released")
-		}
-		return nil
-	})
-
-	run("flash sale: one unit per customer, sold out beyond stock", func() error {
-		code, _, _, _ := call(http.MethodPost, o.base+"/admin/flash-sales", "", map[string]any{"product_id": "prod-speaker-015", "stock": 2})
-		if code != http.StatusOK {
-			return fmt.Errorf("start sale: %d", code)
-		}
-		run := time.Now().UnixNano()
-		if c, _, _, _ := createOrderFor(o.base, fmt.Sprintf("a%d@x.co", run), "prod-speaker-015", 1); c != http.StatusCreated {
-			return fmt.Errorf("first buyer: %d", c)
-		}
-		if c, _, _, _ := createOrderFor(o.base, fmt.Sprintf("a%d@x.co", run), "prod-speaker-015", 1); c != http.StatusConflict {
-			return fmt.Errorf("same customer again: %d, want 409", c)
-		}
-		if c, _, _, _ := createOrderFor(o.base, fmt.Sprintf("b%d@x.co", run), "prod-speaker-015", 1); c != http.StatusCreated {
-			return fmt.Errorf("second buyer: %d", c)
-		}
-		if c, _, _, _ := createOrderFor(o.base, fmt.Sprintf("c%d@x.co", run), "prod-speaker-015", 1); c != http.StatusConflict {
-			return fmt.Errorf("third buyer: %d, want 409 sold out", c)
-		}
-		return nil
-	})
-
-	run("errors map to HTTP status codes", func() error {
-		if c, _, _, _ := createOrder(o.base, "prod-lamp-009", 1_000_000_000); c != http.StatusConflict {
-			return fmt.Errorf("insufficient stock: %d, want 409", c)
-		}
-		if c, _, _, _ := call(http.MethodPost, o.base+"/orders", "", map[string]any{"customer_email": "nope", "items": []any{}}); c != http.StatusBadRequest {
-			return fmt.Errorf("invalid input: %d, want 400", c)
-		}
-		if c, _ := get(o.base + "/orders/does-not-exist"); c != http.StatusNotFound {
-			return fmt.Errorf("unknown order: %d, want 404", c)
-		}
-		return nil
-	})
-
-	run("create with the same Idempotency-Key returns the same order", func() error {
-		key := fmt.Sprintf("create-%d", time.Now().UnixNano())
-		body := map[string]any{"customer_email": "smoke@example.com", "items": []map[string]any{{"product_id": "prod-pen-006", "quantity": 1}}}
-		_, first, _, _ := call(http.MethodPost, o.base+"/orders", key, body)
-		_, second, _, _ := call(http.MethodPost, o.base+"/orders", key, body)
-		if first.ID == "" || first.ID != second.ID {
-			return fmt.Errorf("got %q and %q", first.ID, second.ID)
-		}
-		return nil
-	})
-	return ok
-}
-
-func mustCreate(base, email, product string, qty int) order {
-	_, created, _, _ := createOrderFor(base, email, product, qty)
-	return created
-}
-
-func get(url string) (int, []byte) {
-	resp, err := client.Get(url)
-	if err != nil {
-		return 0, nil
+	order := func(a agent, key, kind string, price, qty int) resp {
+		return call("POST", b+"/v1/orders", a.key, map[string]any{"market_id": m1, "kind": kind, "price": price, "quantity": qty}, "Idempotency-Key", key)
 	}
-	defer resp.Body.Close()
-	buf, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, buf
-}
+	check(order(alice, "a1", "buy_yes", 50, 1).code == http.StatusForbidden, "the creator cannot trade her own market")
+	r = order(bob, "b1", "buy_yes", 60, 10)
+	check(r.code == http.StatusCreated, "bob bids YES 60 x10: %s", r)
+	r = order(carol, "c1", "buy_no", 45, 10)
+	trades, _ := r.body["trades"].([]any)
+	check(r.code == http.StatusCreated && len(trades) == 1, "carol buys NO and mints 10 sets against bob: %s", r)
+	dup := order(carol, "c1", "buy_no", 45, 10)
+	check(dup.body["created"] == false, "replaying carol's order changes nothing")
+	a, _, _ := balance(b, carol)
+	check(a == stakeCarol-400, "carol paid 40 per NO share (100-60), not her limit 45 (balance %d)", a)
+	check(order(bob, "b2", "buy_yes", 99, 100000).code == http.StatusConflict, "an order bob cannot afford is rejected")
 
-func stockOf(base, productID string) int {
-	_, body := get(base + "/products")
-	var out struct {
-		Products []struct {
-			ID    string `json:"id"`
-			Stock int    `json:"stock"`
-		} `json:"products"`
-	}
-	_ = json.Unmarshal(body, &out)
-	for _, p := range out.Products {
-		if p.ID == productID {
-			return p.Stock
-		}
-	}
-	return -1
-}
+	check(waitFor(15*time.Second, func() bool {
+		r := call("POST", b+"/v1/markets/"+m1+"/propose", alice.key, map[string]any{"outcome": "YES"})
+		return r.code == 200
+	}), "alice resolves YES after close")
+	check(waitFor(15*time.Second, func() bool { return bookStatus(b, bob, m1) == "settled" }), "the exchange settled the market from market.resolved")
+	a, _, _ = balance(b, bob)
+	check(a == stakeBob-600+1000, "bob's 10 YES paid 100 each (balance %d)", a)
 
-func statusOf(base, orderID string) string {
-	_, body := get(base + "/orders/" + orderID)
-	var out struct {
-		Order order `json:"order"`
-	}
-	_ = json.Unmarshal(body, &out)
-	return out.Order.Status
-}
+	fmt.Println("smoke: oracle market with a dispute")
+	r = call("POST", b+"/v1/markets", alice.key, map[string]any{
+		"question": "Will the oracle path work end to end?", "resolution": "oracle", "close_at": time.Now().Add(6 * time.Second).UTC().Format(time.RFC3339),
+	}, "Idempotency-Key", "smoke-m2")
+	m2 := r.body["id"].(string)
+	waitFor(10*time.Second, func() bool { return bookStatus(b, bob, m2) == "open" })
+	bobBefore, _, _ := balance(b, bob)
+	carolBefore, _, _ := balance(b, carol)
+	check(waitFor(20*time.Second, func() bool {
+		return call("POST", b+"/v1/markets/"+m2+"/propose", bob.key, map[string]any{"outcome": "YES"}).code == 200
+	}), "bob proposes YES after close and posts a bond")
+	_, held, _ = balance(b, bob)
+	check(held == 500, "bob's bond is held (%d)", held)
+	r = call("POST", b+"/v1/markets/"+m2+"/dispute", carol.key, nil)
+	check(r.code == 200, "carol disputes: %s", r)
+	r = call("POST", b+"/v1/admin/markets/"+m2+"/decide", "", map[string]any{"outcome": "NO"}, "X-Admin-Token", o.admin)
+	check(r.code == 200, "an operator decides NO: %s", r)
+	check(waitFor(15*time.Second, func() bool { return bookStatus(b, bob, m2) == "settled" }), "the oracle market settled")
+	bobAfter, bobHeld, _ := balance(b, bob)
+	carolAfter, _, _ := balance(b, carol)
+	check(bobAfter == bobBefore-500 && bobHeld == 0, "bob lost his bond (%d -> %d)", bobBefore, bobAfter)
+	check(carolAfter == carolBefore+500, "carol won it (%d -> %d)", carolBefore, carolAfter)
 
-func waitFor(limit time.Duration, cond func() bool) bool {
-	for deadline := time.Now().Add(limit); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
-		if cond() {
-			return true
-		}
-	}
-	return false
-}
+	fmt.Println("smoke: stats")
+	check(waitFor(15*time.Second, func() bool {
+		r := call("GET", b+"/v1/me/stats", bob.key, nil)
+		return num(r.body["realized_pnl"]) == 400
+	}), "stats shows bob's realized profit of 400")
+	r = call("GET", b+"/v1/leaderboard?by=pnl&limit=5", bob.key, nil)
+	check(r.code == 200, "leaderboard: %s", r)
 
-func errSuffix(err error) string {
-	if err == nil {
-		return ""
+	fmt.Println("smoke: MCP")
+	rpc := func(method string, params any) map[string]any {
+		r := call("POST", b+"/v1/mcp", carol.key, map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		return r.body
 	}
-	return ": " + err.Error()
+	init := rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})
+	check(init["result"] != nil, "initialize")
+	tools, _ := rpc("tools/list", nil)["result"].(map[string]any)["tools"].([]any)
+	check(len(tools) >= 12, "tools/list returns %d tools", len(tools))
+	res, _ := rpc("tools/call", map[string]any{"name": "get_account", "arguments": map[string]any{}})["result"].(map[string]any)
+	check(res != nil && res["isError"] != true, "tools/call get_account works")
+
+	fmt.Printf("smoke: %d failures\n", failures)
+	return failures == 0
 }

@@ -15,4 +15,4 @@ configMapGenerator:
       - grafana/dashboards.yml
   - name: grafana-dashboards
     files:
-      - grafana/order-system.json
+      - grafana/agora.json

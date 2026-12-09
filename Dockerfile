@@ -5,9 +5,11 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN for s in api-gateway order-service product-service payment-service notification-service reconciler; do \
-      CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/$s ./services/$s/cmd || exit 1; \
-    done
+RUN set -e; for s in gateway markets stats ingest; do \
+      CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/$s ./services/$s/cmd; \
+    done; \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/exchange ./services/exchange/cmd/exchange; \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/reconciler ./services/exchange/cmd/reconciler
 
 FROM alpine:3.20
 RUN adduser -D app

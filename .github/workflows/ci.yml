@@ -4,9 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 env:
-  PROTOC_VERSION: "29.3"
+  # Generated code is compared ignoring the protoc version comment, so a
+  # different protoc patch release does not fail the check.
+  PROTOC_VERSION: "21.12"
 
 jobs:
   test:
@@ -15,12 +18,12 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: orders
-          POSTGRES_PASSWORD: orders
+          POSTGRES_USER: agora
+          POSTGRES_PASSWORD: agora
           POSTGRES_DB: postgres
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U orders" --health-interval 5s --health-timeout 5s --health-retries 10
+          --health-cmd "pg_isready -U agora" --health-interval 5s --health-timeout 5s --health-retries 10
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]
@@ -38,9 +41,8 @@ jobs:
           echo "::group::tidy go.sum"; base64 -w0 go.sum; echo; echo "::endgroup::"
 
       - name: Formatting
-        run: test -z "$(gofmt -l .)"
+        run: test -z "$(gofmt -l $(git ls-files '*.go' | grep -v '^vendor/'))"
 
-      # The generated files record the protoc version, so CI uses the same one.
       - name: Generated protobuf code is current
         run: |
           curl -sSL -o /tmp/protoc.zip "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
@@ -48,22 +50,22 @@ jobs:
           go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.35.2
           go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
           make proto
-          git diff --exit-code -- proto gen
+          git diff --exit-code -I '^// \s*protoc ' -- proto gen
 
       - name: Vet
         run: go vet ./...
 
       - name: Unit and integration tests (Postgres, Redis, race detector)
         env:
-          TEST_DATABASE_URL: postgres://orders:orders@localhost:5432/postgres?sslmode=disable
+          TEST_DATABASE_URL: postgres://agora:agora@localhost:5432/postgres?sslmode=disable
           TEST_REDIS_ADDR: localhost:6379
         run: go test -race -count=1 ./...
 
-  kubernetes:
+  system:
     runs-on: ubuntu-latest
     needs: test
     env:
-      NS: order-system
+      NS: agora
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -76,12 +78,12 @@ jobs:
 
       - name: Create kind cluster
         uses: helm/kind-action@v1
-        with: {cluster_name: orders}
+        with: {cluster_name: agora}
 
       - name: Build and load the image
         run: |
-          docker build -t order-system:dev .
-          kind load docker-image order-system:dev --name orders
+          docker build -t agora:dev .
+          kind load docker-image agora:dev --name agora
 
       - name: Deploy
         run: |
@@ -93,90 +95,71 @@ jobs:
 
       - name: Port-forward
         run: |
-          for svc in api-gateway:8080 postgres:5432 toxiproxy:8474 jaeger:16686 redis:6379; do
+          for svc in gateway:8080 toxiproxy:8474; do
             kubectl -n $NS port-forward svc/${svc%%:*} ${svc##*:}:${svc##*:} >/tmp/pf-${svc%%:*}.log 2>&1 &
           done
           sleep 5
           go build -o /tmp/loadtest ./loadtest
 
-      - name: Smoke tests
+      - name: Smoke - every feature end to end (REST, MCP, Kafka, settlement)
         run: /tmp/loadtest smoke
 
-      - name: No overselling (1,000 orders for 100 units)
-        run: /tmp/loadtest oversell -orders 1000 -units 100
+      - name: Trading load - 200 agents, 20 markets
+        run: /tmp/loadtest trade -agents 200 -markets 20 -c 64 -d 60s
 
-      - name: Flash sale behind the Redis gate
-        run: /tmp/loadtest flashsale -orders 3000 -units 100
+      - name: Chaos - Toxiproxy faults between gateway and exchange
+        run: /tmp/loadtest chaos -agents 100 -markets 10 -c 32 -d 60s
 
-      - name: Checkout throughput
-        run: /tmp/loadtest checkout -c 50 -d 30s
-
-      - name: Chaos - Toxiproxy faults during load
-        run: /tmp/loadtest chaos -c 20 -d 60s
-
-      - name: Chaos - kill pods during load
+      - name: Chaos - kill exchange and markets pods during load
         run: |
-          (/tmp/loadtest checkout -c 30 -d 40s -warmup 1s > /tmp/kill-load.log 2>&1 || true) &
+          (/tmp/loadtest trade -agents 100 -markets 10 -c 32 -d 45s > /tmp/kill-load.log 2>&1; echo $? > /tmp/kill-load.code) &
+          sleep 25
+          kubectl -n $NS delete pod -l app=exchange --wait=false
           sleep 10
-          kubectl -n $NS delete pod -l app=order-service --wait=false
-          sleep 8
-          kubectl -n $NS delete pod -l app=product-service --wait=false
+          kubectl -n $NS delete pod -l app=markets --wait=false
           wait
-          tail -8 /tmp/kill-load.log
-          kubectl -n $NS wait --for=condition=available deployment --all --timeout=180s
-          sleep 5
-          for svc in api-gateway:8080 postgres:5432; do
-            pkill -f "port-forward svc/${svc%%:*}" || true
-            kubectl -n $NS port-forward svc/${svc%%:*} ${svc##*:}:${svc##*:} >/tmp/pf-${svc%%:*}.log 2>&1 &
+          cat /tmp/kill-load.log
+          test "$(cat /tmp/kill-load.code)" = 0
+
+      - name: Reconciler - every invariant over all data
+        run: |
+          kubectl -n $NS run reconcile-once --image=agora:dev --image-pull-policy=IfNotPresent --restart=Never \
+            --env=DATABASE_URL=postgres://agora:agora@postgres:5432/exchange?sslmode=disable \
+            --env=MARKETS_GRPC_ADDR=dns:///markets:50062 --command -- reconciler -once
+          for i in $(seq 1 60); do
+            phase=$(kubectl -n $NS get pod reconcile-once -o jsonpath='{.status.phase}')
+            [ "$phase" = Succeeded ] || [ "$phase" = Failed ] && break
+            sleep 2
           done
-          sleep 3
-          /tmp/loadtest verify
-
-      - name: Payment timeouts (30% of charges answer too late)
-        run: |
-          kubectl -n $NS set env deployment/payment-service PAYMENT_FAULT_RATE=0.3
-          kubectl -n $NS rollout status deployment/payment-service --timeout=180s
-          sleep 5
-          /tmp/loadtest faults -orders 300 -c 30
-          kubectl -n $NS set env deployment/payment-service PAYMENT_FAULT_RATE=0
-
-      - name: Reconciliation job
-        run: |
-          kubectl -n $NS create job reconcile-ci --from=cronjob/reconciler
-          kubectl -n $NS wait --for=condition=complete job/reconcile-ci --timeout=180s
-          kubectl -n $NS logs job/reconcile-ci | tail -3
+          kubectl -n $NS logs reconcile-once | tail -5
+          test "$phase" = Succeeded
 
       - name: Metrics and traces are collected
         run: |
-          pkill -f "port-forward svc/jaeger" || true
           kubectl -n $NS port-forward svc/jaeger 16686:16686 >/tmp/pf-jaeger.log 2>&1 &
           kubectl -n $NS port-forward svc/prometheus 19090:9090 >/tmp/pf-prometheus.log 2>&1 &
           sleep 5
           q() { curl -s --get localhost:19090/api/v1/query --data-urlencode "query=$1" | jq -r '.data.result[0].value[1] // "0"' | cut -d. -f1; }
           for attempt in $(seq 1 12); do
-            targets=$(q 'count(up{job="order-system"} == 1)')
-            transitions=$(q 'sum(order_transitions_total)')
+            targets=$(q 'count(up{job="agora"} == 1)')
+            orders=$(q 'sum(exchange_orders_total)')
             published=$(q 'sum(outbox_published_total)')
             consumed=$(q 'sum(kafka_messages_consumed_total)')
+            violations=$(q 'sum(reconcile_violations)')
             services=$(curl -s localhost:16686/api/services | jq -r '.data | length')
-            # The largest pay trace should span gateway -> order -> payment -> Kafka -> both consumers.
-            spans=$(curl -s "localhost:16686/api/traces?service=api-gateway&operation=%2Forders%2F%3Aid%2Fpay&limit=50" | jq '[.data[].spans | length] | max // 0')
-            echo "targets=$targets transitions=$transitions published=$published consumed=$consumed jaeger_services=$services trace_spans=$spans"
-            if [ "$targets" -ge 8 ] && [ "$transitions" -gt 0 ] && [ "$published" -gt 0 ] && [ "$consumed" -gt 0 ] \
-               && [ "$services" -ge 5 ] && [ "${spans:-0}" -ge 6 ]; then
+            echo "targets=$targets orders=$orders published=$published consumed=$consumed violations=$violations jaeger_services=$services"
+            if [ "$targets" -ge 8 ] && [ "$orders" -gt 0 ] && [ "$published" -gt 0 ] && [ "$consumed" -gt 0 ] \
+               && [ "$violations" = 0 ] && [ "$services" -ge 4 ]; then
               exit 0
             fi
             sleep 5
           done
-          cat /tmp/pf-prometheus.log
-          curl -s localhost:19090/api/v1/targets | jq -c '.data.activeTargets[] | {scrapeUrl, health, lastError}' | head -20
-          kubectl -n $NS logs deployment/prometheus --tail=30
           exit 1
 
       - name: Diagnostics
         if: failure()
         run: |
           kubectl -n $NS get pods -o wide
-          for d in api-gateway order-service product-service payment-service notification-service; do
-            echo "::group::$d"; kubectl -n $NS logs deployment/$d --tail=100 --all-containers || true; echo "::endgroup::"
+          for d in gateway exchange markets stats ingest reconciler; do
+            echo "::group::$d"; kubectl -n $NS logs deployment/$d --tail=150 --all-containers || true; echo "::endgroup::"
           done
