@@ -1,4 +1,4 @@
-package httpapi
+package api
 
 import (
 	"fmt"
@@ -20,10 +20,10 @@ var (
 		Help:    "HTTP request latency, by route, method and status.",
 		Buckets: prometheus.ExponentialBuckets(0.001, 2, 14),
 	}, []string{"route", "method", "status"})
-	rateLimited = promauto.NewCounter(prometheus.CounterOpts{
+	rateLimited = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "http_rate_limited_total",
-		Help: "Requests rejected by the rate limiter.",
-	})
+		Help: "Requests rejected by a rate limiter, by limiter.",
+	}, []string{"limiter"})
 )
 
 // Observe records RED metrics per route and returns the trace ID in the
@@ -52,18 +52,20 @@ if n == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
 return n
 `)
 
-// RateLimit allows limit requests per client IP per window. The counter lives
-// in Redis, so every gateway replica enforces one shared limit. If Redis is
-// unreachable the limiter fails open: availability over strictness.
-func RateLimit(rdb *redis.Client, limit int, window time.Duration) gin.HandlerFunc {
+// RateLimit allows limit requests per key per window; key picks the bucket
+// (an agent, or a client IP). The counter lives in Redis, so every gateway
+// replica enforces one shared limit. If Redis is unreachable the limiter
+// fails open: availability over strictness. The ledger, not the limiter, is
+// what keeps the economy correct.
+func RateLimit(rdb *redis.Client, name string, limit int, window time.Duration, key func(*gin.Context) string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if limit <= 0 {
 			c.Next()
 			return
 		}
 		bucket := time.Now().UnixMilli() / window.Milliseconds()
-		key := fmt.Sprintf("ratelimit:%s:%d", c.ClientIP(), bucket)
-		n, err := fixedWindow.Run(c.Request.Context(), rdb, []string{key}, window.Milliseconds()).Int()
+		k := fmt.Sprintf("ratelimit:%s:%s:%d", name, key(c), bucket)
+		n, err := fixedWindow.Run(c.Request.Context(), rdb, []string{k}, window.Milliseconds()).Int()
 		if err != nil {
 			slog.WarnContext(c.Request.Context(), "rate limiter unavailable, allowing request", "error", err)
 			c.Next()
@@ -72,7 +74,7 @@ func RateLimit(rdb *redis.Client, limit int, window time.Duration) gin.HandlerFu
 		c.Header("X-RateLimit-Limit", strconv.Itoa(limit))
 		c.Header("X-RateLimit-Remaining", strconv.Itoa(max(limit-n, 0)))
 		if n > limit {
-			rateLimited.Inc()
+			rateLimited.WithLabelValues(name).Inc()
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "rate limit exceeded"})
 			return
 		}

@@ -100,3 +100,22 @@ func (r *Repository) CheckInvariants(ctx context.Context) ([]Violation, error) {
 	}
 	return out, nil
 }
+
+// BookStatuses returns the exchange-side status of each market ID; IDs with
+// no book are absent.
+func (r *Repository) BookStatuses(ctx context.Context, ids []string) (map[string]string, error) {
+	rows, err := r.db.Query(ctx, `SELECT market_id, status FROM books WHERE market_id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, st string
+		if err := rows.Scan(&id, &st); err != nil {
+			return nil, err
+		}
+		out[id] = st
+	}
+	return out, rows.Err()
+}
