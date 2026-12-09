@@ -1,0 +1,29 @@
+[
+  {
+    "name": "btc-usd-daily",
+    "question": "Will Bitcoin trade above ${threshold} USD at {close}?",
+    "category": "crypto",
+    "every": "24h",
+    "close_after": "24h",
+    "feed": {"source": "http_json", "ref": "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd", "path": "bitcoin.usd", "op": "gt"},
+    "threshold": {"from_current": true, "round": 1000}
+  },
+  {
+    "name": "eth-usd-daily",
+    "question": "Will Ether trade above ${threshold} USD at {close}?",
+    "category": "crypto",
+    "every": "24h",
+    "close_after": "24h",
+    "feed": {"source": "http_json", "ref": "https://api.coingecko.com/api/v3/simple/price?ids=ethereum&vs_currencies=usd", "path": "ethereum.usd", "op": "gt"},
+    "threshold": {"from_current": true, "round": 50}
+  },
+  {
+    "name": "toronto-temp-daily",
+    "question": "Will the temperature in Toronto be above {threshold}°C at {close}?",
+    "category": "weather",
+    "every": "24h",
+    "close_after": "24h",
+    "feed": {"source": "http_json", "ref": "https://api.open-meteo.com/v1/forecast?latitude=43.65&longitude=-79.38&current=temperature_2m", "path": "current.temperature_2m", "op": "gt"},
+    "threshold": {"from_current": true, "round": 1}
+  }
+]

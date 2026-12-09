@@ -128,7 +128,7 @@ func (r *Repository) Create(ctx context.Context, m Market, maxOpen int) (Market,
 		} else if !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if maxOpen > 0 {
+		if maxOpen > 0 && !strings.HasPrefix(m.CreatorID, "system:") { // internal publishers are not capped
 			var n int
 			if err := tx.QueryRow(ctx, `SELECT count(*) FROM markets WHERE creator_id = $1 AND status <> 'resolved'`, m.CreatorID).Scan(&n); err != nil {
 				return err

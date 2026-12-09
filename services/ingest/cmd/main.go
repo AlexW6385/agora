@@ -2,6 +2,7 @@ package main
 
 import (
 	"log/slog"
+	"os"
 	"time"
 
 	marketsv1 "github.com/AlexW6385/agora/gen/markets/v1"
@@ -9,6 +10,7 @@ import (
 	"github.com/AlexW6385/agora/internal/platform/config"
 	"github.com/AlexW6385/agora/internal/platform/grpcx"
 	"github.com/AlexW6385/agora/services/ingest/internal/feed"
+	"github.com/AlexW6385/agora/services/ingest/internal/publisher"
 	"github.com/AlexW6385/agora/services/ingest/internal/resolver"
 )
 
@@ -22,19 +24,42 @@ func main() {
 		RetryMethods: []string{
 			marketsv1.MarketsService_ListMarkets_FullMethodName,
 			marketsv1.MarketsService_ProposeOutcome_FullMethodName,
+			marketsv1.MarketsService_CreateMarket_FullMethodName, // idempotent by key
 		},
 	})
 	app.Must("dial markets", err)
 	defer conn.Close()
 
-	r := resolver.New(marketsv1.NewMarketsServiceClient(conn), feed.NewClient(feed.Config{
+	markets := marketsv1.NewMarketsServiceClient(conn)
+	reader := feed.NewClient(feed.Config{
 		Hosts:   config.CSV("FEED_HOSTS", "api.coingecko.com,api.open-meteo.com"),
 		Timeout: config.Duration("FEED_TIMEOUT", 5*time.Second),
-	}), config.Int("FEED_ATTEMPTS", 3), config.Duration("FEED_BACKOFF", time.Second))
+	})
+	r := resolver.New(markets, reader, config.Int("FEED_ATTEMPTS", 3), config.Duration("FEED_BACKOFF", time.Second))
+
+	// Markets published on a schedule from real-world data; PUBLISH_TEMPLATES points at a
+	// JSON file to replace the built-in ones, PUBLISH_MARKETS=false turns it off.
+	raw := publisher.DefaultTemplates
+	if path := config.String("PUBLISH_TEMPLATES", ""); path != "" {
+		b, err := os.ReadFile(path)
+		app.Must("read templates", err)
+		raw = b
+	}
+	templates, err := publisher.Parse(raw)
+	app.Must("parse templates", err)
+	var pub *publisher.Publisher
+	if config.String("PUBLISH_MARKETS", "true") == "true" {
+		pub = publisher.New(markets, reader, templates)
+	}
 
 	t := time.NewTicker(config.Duration("INGEST_INTERVAL", 30*time.Second))
 	defer t.Stop()
 	for {
+		if pub != nil {
+			if _, err := pub.Once(ctx); err != nil {
+				slog.ErrorContext(ctx, "publish pass", "error", err)
+			}
+		}
 		if n, err := r.Once(ctx); err != nil {
 			slog.ErrorContext(ctx, "ingest pass", "error", err)
 		} else if n > 0 {
