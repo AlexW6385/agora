@@ -48,6 +48,10 @@ func smoke(o options) bool {
 	r = order(carol, "c1", "buy_no", 45, 10)
 	trades, _ := r.body["trades"].([]any)
 	check(r.code == http.StatusCreated && len(trades) == 1, "carol buys NO and mints 10 sets against bob: %s", r)
+	ev := call("GET", b+"/v1/events/"+m1, carol.key, nil)
+	bk, _ := ev.body["book"].(map[string]any)
+	check(ev.code == 200 && bk != nil && num(bk["last_price"]) == 60 && num(bk["volume"]) == 10 && num(bk["open_interest"]) == 10,
+		"the event shows live odds 60%%, volume 10 and 10 sets at stake: %s", ev)
 	dup := order(carol, "c1", "buy_no", 45, 10)
 	check(dup.body["created"] == false, "replaying carol's order changes nothing")
 	a, _, _ := balance(b, carol)
@@ -109,7 +113,7 @@ func smoke(o options) bool {
 	init := rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})
 	check(init["result"] != nil, "initialize")
 	tools, _ := rpc("tools/list", nil)["result"].(map[string]any)["tools"].([]any)
-	check(len(tools) >= 15, "tools/list returns %d tools", len(tools))
+	check(len(tools) >= 16, "tools/list returns %d tools", len(tools))
 	res, _ := rpc("tools/call", map[string]any{"name": "get_account", "arguments": map[string]any{}})["result"].(map[string]any)
 	check(res != nil && res["isError"] != true, "tools/call get_account works")
 

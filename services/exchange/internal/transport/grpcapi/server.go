@@ -98,7 +98,8 @@ func (s *Server) GetBook(ctx context.Context, req *exchangev1.GetBookRequest) (*
 	if err != nil {
 		return nil, toStatus(err)
 	}
-	out := &exchangev1.Book{MarketId: b.MarketID, Status: b.Status, Outcome: b.Outcome}
+	out := &exchangev1.Book{MarketId: b.MarketID, Status: b.Status, Outcome: b.Outcome,
+		LastPrice: b.LastPrice, Volume: b.Volume, OpenInterest: b.OpenInterest}
 	for _, l := range b.Bids {
 		out.Bids = append(out.Bids, &exchangev1.Level{Price: l.Price, Quantity: l.Quantity})
 	}

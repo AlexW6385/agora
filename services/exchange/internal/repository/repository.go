@@ -682,6 +682,13 @@ func (r *Repository) GetBook(ctx context.Context, marketID string, depth int) (B
 			return l, err
 		})
 	}
+	if err := r.db.QueryRow(ctx, `
+		SELECT COALESCE((SELECT price FROM trades WHERE market_id = $1 ORDER BY seq DESC LIMIT 1), 0),
+		       COALESCE((SELECT sum(quantity) FROM trades WHERE market_id = $1), 0),
+		       COALESCE((SELECT sum(yes + yes_held) FROM positions WHERE market_id = $1), 0)`,
+		marketID).Scan(&b.LastPrice, &b.Volume, &b.OpenInterest); err != nil {
+		return b, err
+	}
 	if b.Bids, err = level(`SELECT book_price, sum(remaining) FROM orders WHERE market_id = $1 AND status = 'open' AND side = 'bid' GROUP BY book_price ORDER BY book_price DESC LIMIT $2`); err != nil {
 		return b, err
 	}

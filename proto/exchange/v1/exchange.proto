@@ -129,4 +129,10 @@ message Book {
   repeated Level bids = 4;
   repeated Level asks = 5;
   repeated Trade trades = 6;
+  // YES price of the latest trade (the market's current odds, in percent); 0 before any.
+  int64 last_price = 7;
+  // Shares traded in total.
+  int64 volume = 8;
+  // Complete sets outstanding; the market's escrow holds 100 credits for each.
+  int64 open_interest = 9;
 }

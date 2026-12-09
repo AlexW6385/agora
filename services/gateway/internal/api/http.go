@@ -90,6 +90,7 @@ func (s *Server) Register(r gin.IRouter, register, authed []gin.HandlerFunc) {
 	a.GET("/me/stats", s.tool("get_stats", nil))
 	a.GET("/markets", s.tool("list_markets", query("status", "category", "limit", "page_token")))
 	a.GET("/markets/:id", s.tool("get_market", path("market_id")))
+	a.GET("/events/:id", s.tool("get_event", path("market_id")))
 	a.GET("/markets/:id/book", s.tool("get_book", merge(path("market_id"), query("depth"))))
 	a.POST("/markets", s.tool("create_market", merge(body, idempotency("idempotency_key"))))
 	a.POST("/markets/:id/propose", s.tool("propose_outcome", merge(body, path("market_id"))))

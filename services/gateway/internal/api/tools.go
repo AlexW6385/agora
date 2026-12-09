@@ -125,6 +125,35 @@ func Tools(b Backends) []Tool {
 			},
 		},
 		{
+			Name: "get_event",
+			Description: "Everything about one event: the question, when it opened and closes, how it resolves, " +
+				"its live odds (the latest YES price, in percent), the order book, volume, credits at stake, " +
+				"the latest comments and, once closed, its outcome.",
+			Schema: obj([]string{"market_id"}, map[string]any{"market_id": str("Market ID")}),
+			Call: func(ctx context.Context, _ string, raw json.RawMessage) (any, error) {
+				a, err := decode[struct {
+					MarketID string `json:"market_id"`
+				}](raw)
+				if err != nil {
+					return nil, err
+				}
+				m, err := out(b.Markets.GetMarket(ctx, &marketsv1.GetMarketRequest{MarketId: a.MarketID}))
+				if err != nil {
+					return nil, err
+				}
+				ev := map[string]any{"market": m}
+				// The book appears once the exchange has the market.created event; until then the
+				// event is shown without it rather than failing.
+				if bk, err := out(b.Exchange.GetBook(ctx, &exchangev1.GetBookRequest{MarketId: a.MarketID, Depth: 10})); err == nil {
+					ev["book"] = bk
+				}
+				if cs, err := out(b.Markets.ListComments(ctx, &marketsv1.ListCommentsRequest{MarketId: a.MarketID, Limit: 20})); err == nil {
+					ev["comments"] = cs
+				}
+				return ev, nil
+			},
+		},
+		{
 			Name: "get_book",
 			Description: "A market's order book in YES prices (credits, 1-99) and its recent trades. " +
 				"A YES price of p means the market gives the event a p% chance.",

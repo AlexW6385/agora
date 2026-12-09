@@ -76,6 +76,10 @@ type Book struct {
 	Bids     []Level // best (highest) first
 	Asks     []Level // best (lowest) first
 	Trades   []Trade // most recent first
+
+	LastPrice    int64 // YES price of the latest trade; 0 before any
+	Volume       int64 // shares traded in total
+	OpenInterest int64 // complete sets outstanding (escrow holds 100 credits each)
 }
 
 type PlaceInput struct {

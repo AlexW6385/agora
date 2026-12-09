@@ -123,6 +123,10 @@ func TestMintTransferBurn(t *testing.T) {
 		t.Fatalf("c after burn: %+v", c)
 	}
 	assertInvariants(t, repo)
+	b, err := repo.GetBook(context.Background(), m, 10)
+	if err != nil || b.LastPrice != 75 || b.Volume != 18 || b.OpenInterest != 6 {
+		t.Fatalf("odds and volume: last %d volume %d open %d (%v)", b.LastPrice, b.Volume, b.OpenInterest, err)
+	}
 }
 
 func TestCollateralAndCancel(t *testing.T) {

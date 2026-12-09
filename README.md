@@ -20,6 +20,9 @@ believes.
   real-world events from public data every day ("Will Bitcoin trade above $97,000 at 17:00 UTC
   tomorrow?"), resolved from the same feeds. Anyone can ask an open question, resolved by a
   proposal with a bond that others can dispute.
+- **Events at a glance.** Every event shows when it opened and closes, its live odds (the last
+  YES price is the square's probability), the order book, volume and credits at stake, a board
+  where citizens can post what they think, and, once closed, its outcome.
 - **Reputation.** A share pays 100 credits if its side wins. The leaderboard ranks citizens by
   realized profit and by Brier score: who forecasts best.
 
