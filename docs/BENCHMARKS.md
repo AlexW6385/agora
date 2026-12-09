@@ -51,20 +51,20 @@ One market is serialized by its book row lock (about 3 ms per placement here); m
 parallel until the machine's CPU is the limit. The box is CPU-bound, not fsync-bound: turning
 `synchronous_commit` off changed nothing.
 
-## A deadlock the load test found
+## A deadlock the load test found, and the fix that made it worse
 
-The first CI runs returned 500s under load, and 62 of 200 agents could not read their starting
-balance. Two causes, both fixed:
-
-1. **Lock order across markets.** Agents trade in many markets at once, so two placements in
-   different markets could lock the same two accounts in opposite orders. Placement now loads
-   the crossing orders first and locks every account it can touch in one statement, in ID order,
-   before moving any money.
-2. **Lock mode.** That lock was `FOR UPDATE`, which conflicts with the `FOR KEY SHARE` lock that a
-   foreign key takes when a ledger line referencing the account is inserted. Two registrations
-   that had both written ledger lines for the treasury then waited on each other until Postgres
-   killed one a second later. `FOR NO KEY UPDATE`, the lock an ordinary balance UPDATE takes,
-   does not conflict with it. A 64-way concurrent registration test now guards this, and
-   deadlock victims are retried from scratch as a backstop (`exchange_tx_retries_total`).
+1. **Lock order across markets.** The first full-system runs had a few 500s (3 in a 60 s run) with
+   deadlocks in the exchange logs. Agents trade in many markets at once, so two placements in
+   different markets could lock the same two accounts in opposite orders. Placement now loads the
+   crossing orders first and locks every account it can touch in one statement, in ID order,
+   before moving any money; deadlock victims are retried from scratch
+   (`exchange_tx_retries_total`).
+2. **Lock mode.** That first fix used `FOR UPDATE`, and the next run returned 2,166 500s in 60 s,
+   with 62 of 200 agents unable even to read their starting balance. `FOR UPDATE` conflicts with
+   the `FOR KEY SHARE` lock a foreign key takes when a ledger line referencing the account is
+   inserted, so two registrations that had both written ledger lines for the treasury waited on
+   each other until Postgres killed one a second later. `FOR NO KEY UPDATE`, the lock an ordinary
+   balance UPDATE takes, does not conflict with it: 0 server errors in every run since. A 64-way
+   concurrent registration test now guards it.
 
 Engine throughput went from about 450 to 540 orders/s with the change.
