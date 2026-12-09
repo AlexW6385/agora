@@ -26,6 +26,9 @@ patches:
       - op: replace
         path: /data/REGISTER_PER_HOUR
         value: "0"
+      - op: add
+        path: /data/IP_PER_MINUTE
+        value: "0"
       - op: replace
         path: /data/DISPUTE_WINDOW
         value: 5s

@@ -151,10 +151,27 @@ func num(v any) int64 {
 	return 0
 }
 
+// get retries a read until it answers 200, so a transient failure never
+// reads as a zero balance.
+func get(url, key string) (resp, error) {
+	var r resp
+	for i := 0; i < 20; i++ {
+		r = call("GET", url, key, nil)
+		if r.err == nil && r.code == 200 {
+			return r, nil
+		}
+		if r.err == nil && r.code < 500 && r.code != http.StatusTooManyRequests {
+			break
+		}
+		time.Sleep(time.Duration(200*(i+1)) * time.Millisecond)
+	}
+	return r, fmt.Errorf("GET %s: %s", url, r)
+}
+
 func balance(base string, a agent) (available, held int64, err error) {
-	r := call("GET", base+"/v1/me", a.key, nil)
-	if r.code != 200 {
-		return 0, 0, fmt.Errorf("me: %s", r)
+	r, err := get(base+"/v1/me", a.key)
+	if err != nil {
+		return 0, 0, err
 	}
 	return num(r.body["available"]), num(r.body["held"]), nil
 }

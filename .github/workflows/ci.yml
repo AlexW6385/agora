@@ -112,14 +112,15 @@ jobs:
 
       - name: Chaos - kill exchange and markets pods during load
         run: |
-          (/tmp/loadtest trade -agents 100 -markets 10 -c 32 -d 45s > /tmp/kill-load.log 2>&1; echo $? > /tmp/kill-load.code) &
+          /tmp/loadtest trade -agents 100 -markets 10 -c 32 -d 45s > /tmp/kill-load.log 2>&1 &
+          load=$!
           sleep 25
           kubectl -n $NS delete pod -l app=exchange --wait=false
           sleep 10
           kubectl -n $NS delete pod -l app=markets --wait=false
-          wait
+          code=0; wait $load || code=$?
           cat /tmp/kill-load.log
-          test "$(cat /tmp/kill-load.code)" = 0
+          test $code = 0
 
       - name: Reconciler - every invariant over all data
         run: |

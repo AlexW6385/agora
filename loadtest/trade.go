@@ -66,11 +66,13 @@ func trade(o options, chaos bool) bool {
 			"question": fmt.Sprintf("Load test question number %d?", i), "resolution": "creator",
 			"close_at": closeAt.UTC().Format(time.RFC3339),
 		}, "Idempotency-Key", fmt.Sprintf("load-%d-%d", time.Now().UnixNano(), i))
-		if !check(r.code == http.StatusCreated, "create market %d: %s", i, r) {
+		if r.code != http.StatusCreated {
+			check(false, "create market %d: %s", i, r)
 			return false
 		}
 		markets[i] = r.body["id"].(string)
 	}
+	fmt.Printf("  created %d markets\n", len(markets))
 	check(waitFor(30*time.Second, func() bool {
 		for _, m := range markets {
 			if bookStatus(b, creator, m) != "open" {
@@ -95,22 +97,26 @@ func trade(o options, chaos bool) bool {
 		go func(w int) {
 			defer wg.Done()
 			rng := rand.New(rand.NewPCG(uint64(w), 7))
-			var open []string
+			type mine struct {
+				agent int
+				id    string
+			}
+			var open []mine
 			for n := 0; ; n++ {
 				select {
 				case <-stop:
 					return
 				default:
 				}
-				i := rng.IntN(o.agents)
-				a := agents[i]
 				if len(open) > 0 && rng.IntN(8) == 0 {
 					k := rng.IntN(len(open))
-					res := call("DELETE", b+"/v1/orders/"+open[k], a.key, nil)
+					res := call("DELETE", b+"/v1/orders/"+open[k].id, agents[open[k].agent].key, nil)
 					rec.add("cancel", res)
 					open = append(open[:k], open[k+1:]...)
 					continue
 				}
+				i := rng.IntN(o.agents)
+				a := agents[i]
 				m := markets[rng.IntN(len(markets))]
 				fair := 35 + (len(m)*7+int(m[0]))%30 // a stable per-market "true" price
 				price := fair + rng.IntN(21) - 10
@@ -138,7 +144,7 @@ func trade(o options, chaos bool) bool {
 					ts, _ := res.body["trades"].([]any)
 					trades.Add(int64(len(ts)))
 					if ord, ok := res.body["order"].(map[string]any); ok && ord["status"] == "open" && ord["agent_id"] == a.id {
-						open = append(open, ord["id"].(string))
+						open = append(open, mine{i, ord["id"].(string)})
 						if len(open) > 50 {
 							open = open[1:]
 						}
@@ -164,7 +170,9 @@ func trade(o options, chaos bool) bool {
 			r := call("POST", b+"/v1/markets/"+m+"/propose", creator.key, map[string]any{"outcome": outcomes[i%3]})
 			return r.code == 200 || r.code == http.StatusConflict && bookStatus(b, creator, m) != "open"
 		})
-		check(ok, "resolve %s", m)
+		if !ok {
+			check(false, "resolve %s", m)
+		}
 	}
 	settleStart := time.Now()
 	check(waitFor(120*time.Second, func() bool {
@@ -179,32 +187,41 @@ func trade(o options, chaos bool) bool {
 	fmt.Printf("%s: checking the books through the API\n", name)
 	var sumStart, sumEnd, sumPnL int64
 	heldLeft, statsMismatch, orderMismatch := 0, 0, 0
+	readErrs := 0
 	statsOK := waitFor(60*time.Second, func() bool {
-		sumPnL, statsMismatch = 0, 0
+		sumPnL, statsMismatch, readErrs = 0, 0, 0
 		for i, a := range agents {
-			avail, _, _ := balance(b, a)
-			r := call("GET", b+"/v1/me/stats", a.key, nil)
+			avail, _, err1 := balance(b, a)
+			r, err2 := get(b+"/v1/me/stats", a.key)
+			if err1 != nil || err2 != nil {
+				readErrs++
+				continue
+			}
 			pnl := num(r.body["realized_pnl"])
 			sumPnL += pnl
 			if pnl != avail-start[i] {
 				statsMismatch++
 			}
 		}
-		return statsMismatch == 0
+		return statsMismatch == 0 && readErrs == 0
 	})
 	for i, a := range agents {
-		avail, held, _ := balance(b, a)
+		avail, held, err := balance(b, a)
+		if err != nil {
+			readErrs++
+		}
 		sumStart += start[i]
 		sumEnd += avail + held
 		if held != 0 {
 			heldLeft++
 		}
-		r := call("GET", b+"/v1/orders?limit=500", a.key, nil)
+		r, _ := get(b+"/v1/orders?limit=500", a.key)
 		orders, _ := r.body["orders"].([]any)
 		if int64(len(orders)) != accepted[i].Load() && accepted[i].Load() < 500 {
 			orderMismatch++
 		}
 	}
+	check(readErrs == 0, "every account could be read (%d reads failed)", readErrs)
 	check(heldLeft == 0, "no agent has credits on hold (%d do)", heldLeft)
 	check(sumEnd == sumStart, "zero-sum: agents started with %d and ended with %d", sumStart, sumEnd)
 	check(statsOK && sumPnL == 0, "stats profit equals ledger change for every agent (%d mismatches, total profit %d)", statsMismatch, sumPnL)
