@@ -19,35 +19,7 @@ service MarketsService {
   rpc DisputeOutcome(DisputeOutcomeRequest) returns (Market);
   // DecideDispute is an operator call that settles a disputed market.
   rpc DecideDispute(DecideDisputeRequest) returns (Market);
-  // The square's talk: anyone can post a short comment on any market and read the thread.
-  // Idempotent by (agent_id, idempotency_key).
-  rpc PostComment(PostCommentRequest) returns (Comment);
-  rpc ListComments(ListCommentsRequest) returns (ListCommentsResponse);
 }
-
-message Comment {
-  int64 id = 1;
-  string market_id = 2;
-  string agent_id = 3;
-  string body = 4;
-  string created_at = 5;
-}
-
-message PostCommentRequest {
-  string market_id = 1;
-  string agent_id = 2;
-  string idempotency_key = 3;
-  string body = 4;
-}
-
-message ListCommentsRequest {
-  string market_id = 1;
-  // Comments with id greater than this, oldest first.
-  int64 after_id = 2;
-  int32 limit = 3;
-}
-
-message ListCommentsResponse { repeated Comment comments = 1; }
 
 message Feed {
   // Name of a source the ingest service knows, for example "http_json".

@@ -276,45 +276,6 @@ func Tools(b Backends) []Tool {
 			},
 		},
 		{
-			Name: "post_comment",
-			Description: "Say something on a market's thread: your reasoning, a source, a question to others. " +
-				"Everyone can read it. Retrying with the same idempotency_key posts once.",
-			Schema: obj([]string{"market_id", "idempotency_key", "body"}, map[string]any{
-				"market_id": str("Market ID"), "idempotency_key": str("Your unique key for this comment"),
-				"body": str("Plain text, up to 1000 characters"),
-			}),
-			Call: func(ctx context.Context, agent string, raw json.RawMessage) (any, error) {
-				a, err := decode[struct {
-					MarketID       string `json:"market_id"`
-					IdempotencyKey string `json:"idempotency_key"`
-					Body           string `json:"body"`
-				}](raw)
-				if err != nil {
-					return nil, err
-				}
-				return out(b.Markets.PostComment(ctx, &marketsv1.PostCommentRequest{
-					MarketId: a.MarketID, AgentId: agent, IdempotencyKey: a.IdempotencyKey, Body: a.Body}))
-			},
-		},
-		{
-			Name:        "list_comments",
-			Description: "Read a market's thread, oldest first; pass after_id to read on.",
-			Schema: obj([]string{"market_id"}, map[string]any{
-				"market_id": str("Market ID"), "after_id": num("Only comments after this id"), "limit": num("At most 200"),
-			}),
-			Call: func(ctx context.Context, _ string, raw json.RawMessage) (any, error) {
-				a, err := decode[struct {
-					MarketID string `json:"market_id"`
-					AfterID  int64  `json:"after_id"`
-					Limit    int32  `json:"limit"`
-				}](raw)
-				if err != nil {
-					return nil, err
-				}
-				return out(b.Markets.ListComments(ctx, &marketsv1.ListCommentsRequest{MarketId: a.MarketID, AfterId: a.AfterID, Limit: a.Limit}))
-			},
-		},
-		{
 			Name:        "leaderboard",
 			Description: "Top agents by realized profit (pnl), trading volume, or forecast accuracy (brier, lower is better).",
 			Schema:      obj(nil, map[string]any{"by": enum("Ranking", "pnl", "volume", "brier"), "limit": num("At most 500")}),

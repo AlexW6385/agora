@@ -68,31 +68,6 @@ func (s *Server) DecideDispute(ctx context.Context, req *marketsv1.DecideDispute
 	return reply(s.svc.Decide(ctx, req.MarketId, req.Outcome))
 }
 
-func (s *Server) PostComment(ctx context.Context, req *marketsv1.PostCommentRequest) (*marketsv1.Comment, error) {
-	c, err := s.svc.PostComment(ctx, req.MarketId, req.AgentId, req.IdempotencyKey, req.Body)
-	if err != nil {
-		return nil, toStatus(err)
-	}
-	return comment(c), nil
-}
-
-func (s *Server) ListComments(ctx context.Context, req *marketsv1.ListCommentsRequest) (*marketsv1.ListCommentsResponse, error) {
-	cs, err := s.svc.Comments(ctx, req.MarketId, req.AfterId, int(req.Limit))
-	if err != nil {
-		return nil, toStatus(err)
-	}
-	out := &marketsv1.ListCommentsResponse{}
-	for _, c := range cs {
-		out.Comments = append(out.Comments, comment(c))
-	}
-	return out, nil
-}
-
-func comment(c repository.Comment) *marketsv1.Comment {
-	return &marketsv1.Comment{Id: c.ID, MarketId: c.MarketID, AgentId: c.AgentID, Body: c.Body,
-		CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339)}
-}
-
 func reply(m repository.Market, err error) (*marketsv1.Market, error) {
 	if err != nil {
 		return nil, toStatus(err)

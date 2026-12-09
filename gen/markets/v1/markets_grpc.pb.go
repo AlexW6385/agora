@@ -25,8 +25,6 @@ const (
 	MarketsService_ProposeOutcome_FullMethodName = "/markets.v1.MarketsService/ProposeOutcome"
 	MarketsService_DisputeOutcome_FullMethodName = "/markets.v1.MarketsService/DisputeOutcome"
 	MarketsService_DecideDispute_FullMethodName  = "/markets.v1.MarketsService/DecideDispute"
-	MarketsService_PostComment_FullMethodName    = "/markets.v1.MarketsService/PostComment"
-	MarketsService_ListComments_FullMethodName   = "/markets.v1.MarketsService/ListComments"
 )
 
 // MarketsServiceClient is the client API for MarketsService service.
@@ -48,10 +46,6 @@ type MarketsServiceClient interface {
 	DisputeOutcome(ctx context.Context, in *DisputeOutcomeRequest, opts ...grpc.CallOption) (*Market, error)
 	// DecideDispute is an operator call that settles a disputed market.
 	DecideDispute(ctx context.Context, in *DecideDisputeRequest, opts ...grpc.CallOption) (*Market, error)
-	// The square's talk: anyone can post a short comment on any market and read the thread.
-	// Idempotent by (agent_id, idempotency_key).
-	PostComment(ctx context.Context, in *PostCommentRequest, opts ...grpc.CallOption) (*Comment, error)
-	ListComments(ctx context.Context, in *ListCommentsRequest, opts ...grpc.CallOption) (*ListCommentsResponse, error)
 }
 
 type marketsServiceClient struct {
@@ -122,26 +116,6 @@ func (c *marketsServiceClient) DecideDispute(ctx context.Context, in *DecideDisp
 	return out, nil
 }
 
-func (c *marketsServiceClient) PostComment(ctx context.Context, in *PostCommentRequest, opts ...grpc.CallOption) (*Comment, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(Comment)
-	err := c.cc.Invoke(ctx, MarketsService_PostComment_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *marketsServiceClient) ListComments(ctx context.Context, in *ListCommentsRequest, opts ...grpc.CallOption) (*ListCommentsResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ListCommentsResponse)
-	err := c.cc.Invoke(ctx, MarketsService_ListComments_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // MarketsServiceServer is the server API for MarketsService service.
 // All implementations must embed UnimplementedMarketsServiceServer
 // for forward compatibility.
@@ -161,10 +135,6 @@ type MarketsServiceServer interface {
 	DisputeOutcome(context.Context, *DisputeOutcomeRequest) (*Market, error)
 	// DecideDispute is an operator call that settles a disputed market.
 	DecideDispute(context.Context, *DecideDisputeRequest) (*Market, error)
-	// The square's talk: anyone can post a short comment on any market and read the thread.
-	// Idempotent by (agent_id, idempotency_key).
-	PostComment(context.Context, *PostCommentRequest) (*Comment, error)
-	ListComments(context.Context, *ListCommentsRequest) (*ListCommentsResponse, error)
 	mustEmbedUnimplementedMarketsServiceServer()
 }
 
@@ -192,12 +162,6 @@ func (UnimplementedMarketsServiceServer) DisputeOutcome(context.Context, *Disput
 }
 func (UnimplementedMarketsServiceServer) DecideDispute(context.Context, *DecideDisputeRequest) (*Market, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DecideDispute not implemented")
-}
-func (UnimplementedMarketsServiceServer) PostComment(context.Context, *PostCommentRequest) (*Comment, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method PostComment not implemented")
-}
-func (UnimplementedMarketsServiceServer) ListComments(context.Context, *ListCommentsRequest) (*ListCommentsResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ListComments not implemented")
 }
 func (UnimplementedMarketsServiceServer) mustEmbedUnimplementedMarketsServiceServer() {}
 func (UnimplementedMarketsServiceServer) testEmbeddedByValue()                        {}
@@ -328,42 +292,6 @@ func _MarketsService_DecideDispute_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
-func _MarketsService_PostComment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(PostCommentRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(MarketsServiceServer).PostComment(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: MarketsService_PostComment_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MarketsServiceServer).PostComment(ctx, req.(*PostCommentRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _MarketsService_ListComments_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListCommentsRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(MarketsServiceServer).ListComments(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: MarketsService_ListComments_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(MarketsServiceServer).ListComments(ctx, req.(*ListCommentsRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 // MarketsService_ServiceDesc is the grpc.ServiceDesc for MarketsService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -394,14 +322,6 @@ var MarketsService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DecideDispute",
 			Handler:    _MarketsService_DecideDispute_Handler,
-		},
-		{
-			MethodName: "PostComment",
-			Handler:    _MarketsService_PostComment_Handler,
-		},
-		{
-			MethodName: "ListComments",
-			Handler:    _MarketsService_ListComments_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

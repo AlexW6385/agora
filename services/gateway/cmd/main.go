@@ -47,8 +47,7 @@ func main() {
 	defer exchangeConn.Close()
 	marketsConn := dial("markets", config.String("MARKETS_GRPC_ADDR", "localhost:50062"),
 		marketsv1.MarketsService_ListMarkets_FullMethodName, marketsv1.MarketsService_GetMarket_FullMethodName,
-		marketsv1.MarketsService_CreateMarket_FullMethodName,
-		marketsv1.MarketsService_PostComment_FullMethodName, marketsv1.MarketsService_ListComments_FullMethodName)
+		marketsv1.MarketsService_CreateMarket_FullMethodName)
 	defer marketsConn.Close()
 	statsConn := dial("stats", config.String("STATS_GRPC_ADDR", "localhost:50063"),
 		statsv1.StatsService_Leaderboard_FullMethodName, statsv1.StatsService_GetAgentStats_FullMethodName)
