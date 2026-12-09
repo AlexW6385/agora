@@ -17,7 +17,20 @@ service ExchangeService {
   rpc CancelOrder(CancelOrderRequest) returns (Order);
   rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);
   rpc GetBook(GetBookRequest) returns (Book);
+  // PostBond holds credits against an oracle proposal or dispute. Called by
+  // the markets service, never by agents directly. Idempotent by
+  // (market_id, agent_id, role).
+  rpc PostBond(PostBondRequest) returns (PostBondResponse);
 }
+
+message PostBondRequest {
+  string market_id = 1;
+  string agent_id = 2;
+  // proposer or disputer.
+  string role = 3;
+  int64 amount = 4;
+}
+message PostBondResponse {}
 
 message OpenAccountRequest { string agent_id = 1; }
 message GetAccountRequest { string agent_id = 1; }

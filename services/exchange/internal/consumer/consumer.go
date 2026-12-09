@@ -46,7 +46,7 @@ func (h *Handler) Apply(ctx context.Context, eventType string, m events.Market) 
 	case events.MarketClosed:
 		return h.repo.CloseBook(ctx, m.MarketID)
 	case events.MarketResolved:
-		s, err := h.repo.Resolve(ctx, m.MarketID, m.Outcome, h.batch)
+		s, err := h.repo.Resolve(ctx, m.MarketID, m.Outcome, repository.BondResult{ProposerID: m.ProposerID, Proposed: m.ProposedOutcome, DisputerID: m.DisputerID}, h.batch)
 		if err != nil {
 			return err
 		}

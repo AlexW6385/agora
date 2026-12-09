@@ -216,7 +216,7 @@ func TestSettlement(t *testing.T) {
 			place(t, repo, "a", m, matching.BuyYes, 70, 10)
 			place(t, repo, "b", m, matching.BuyNo, 30, 10)
 			place(t, repo, "a", m, matching.BuyYes, 10, 5) // resting, cancelled at resolve
-			s, err := repo.Resolve(context.Background(), m, outcome, 1)
+			s, err := repo.Resolve(context.Background(), m, outcome, repository.BondResult{}, 1)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -232,7 +232,7 @@ func TestSettlement(t *testing.T) {
 				t.Fatalf("summary %+v", s)
 			}
 			// Resolving again pays nothing more.
-			if _, err := repo.Resolve(context.Background(), m, events.OutcomeYes, 1); err != nil {
+			if _, err := repo.Resolve(context.Background(), m, events.OutcomeYes, repository.BondResult{}, 1); err != nil {
 				t.Fatal(err)
 			}
 			if a := balance(t, repo, "a"); a.Available != want[0] {
@@ -298,7 +298,7 @@ func TestConcurrentRandomTrading(t *testing.T) {
 	}
 	assertInvariants(t, repo)
 
-	if _, err := repo.Resolve(ctx, m, events.OutcomeYes, 7); err != nil {
+	if _, err := repo.Resolve(ctx, m, events.OutcomeYes, repository.BondResult{}, 7); err != nil {
 		t.Fatal(err)
 	}
 	var total int64
@@ -313,4 +313,45 @@ func TestConcurrentRandomTrading(t *testing.T) {
 		t.Fatalf("credits not conserved: %d", total)
 	}
 	assertInvariants(t, repo)
+}
+
+func TestBonds(t *testing.T) {
+	cases := []struct {
+		name, final  string
+		dispute      bool
+		wantP, wantD int64
+	}{
+		{"undisputed", events.OutcomeYes, false, stake, stake},
+		{"disputer right", events.OutcomeNo, true, stake - 500, stake + 500},
+		{"disputer wrong", events.OutcomeYes, true, stake + 500, stake - 500},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, m := setup(t, "p", "d")
+			ctx := context.Background()
+			for i := 0; i < 2; i++ { // second call is a retry
+				if err := repo.PostBond(ctx, m, "p", repository.Proposer, 500); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if a := balance(t, repo, "p"); a.Held != 500 || a.Available != stake-500 {
+				t.Fatalf("bond held twice or not at all: %+v", a)
+			}
+			br := repository.BondResult{ProposerID: "p", Proposed: events.OutcomeYes}
+			if c.dispute {
+				if err := repo.PostBond(ctx, m, "d", repository.Disputer, 500); err != nil {
+					t.Fatal(err)
+				}
+				br.DisputerID = "d"
+			}
+			assertInvariants(t, repo)
+			if _, err := repo.Resolve(ctx, m, c.final, br, 10); err != nil {
+				t.Fatal(err)
+			}
+			if p, d := balance(t, repo, "p"), balance(t, repo, "d"); p.Available != c.wantP || d.Available != c.wantD || p.Held != 0 || d.Held != 0 {
+				t.Fatalf("p=%+v d=%+v", p, d)
+			}
+			assertInvariants(t, repo)
+		})
+	}
 }

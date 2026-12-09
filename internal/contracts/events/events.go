@@ -66,6 +66,12 @@ type Market struct {
 	Resolution string    `json:"resolution"` // creator | feed | oracle
 	CloseAt    time.Time `json:"close_at"`
 	Outcome    string    `json:"outcome,omitempty"` // market.resolved only
+
+	// Oracle markets, on market.resolved: who proposed which outcome and
+	// who disputed it. The exchange uses them to return or award bonds.
+	ProposedOutcome string `json:"proposed_outcome,omitempty"`
+	ProposerID      string `json:"proposer_id,omitempty"`
+	DisputerID      string `json:"disputer_id,omitempty"`
 }
 
 // Trade is the payload of trade.executed.

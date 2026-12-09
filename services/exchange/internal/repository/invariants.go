@@ -52,13 +52,15 @@ func (r *Repository) CheckInvariants(ctx context.Context) ([]Violation, error) {
 				       sum(amount) FILTER (WHERE bucket = 'held') he
 				FROM ledger_lines GROUP BY account_id) l ON l.account_id = a.id
 			WHERE a.available <> COALESCE(l.av, 0) OR a.held <> COALESCE(l.he, 0)`},
-		// 3. Held credits are exactly what open buy orders reserve.
+		// 3. Held credits are exactly what open buy orders and bonds reserve.
 		{"held_matches_orders", `
-			SELECT a.id || ' held ' || a.held || ' vs open buys ' || COALESCE(o.r, 0)
-			FROM accounts a LEFT JOIN (
+			SELECT a.id || ' held ' || a.held || ' vs open buys ' || COALESCE(o.r, 0) || ' + bonds ' || COALESCE(b.r, 0)
+			FROM accounts a
+			LEFT JOIN (
 				SELECT agent_id, sum(limit_price * remaining) r FROM orders
 				WHERE status = 'open' AND kind IN ('buy_yes', 'buy_no') GROUP BY agent_id) o ON o.agent_id = a.id
-			WHERE a.kind = 'agent' AND a.held <> COALESCE(o.r, 0)`},
+			LEFT JOIN (SELECT agent_id, sum(amount) r FROM bonds WHERE status = 'held' GROUP BY agent_id) b ON b.agent_id = a.id
+			WHERE a.kind = 'agent' AND a.held <> COALESCE(o.r, 0) + COALESCE(b.r, 0)`},
 		// 4. Held shares are exactly what open sell orders reserve.
 		{"shares_held_match_orders", `
 			SELECT p.agent_id || ' ' || p.market_id || ' held ' || p.yes_held || '/' || p.no_held || ' vs open sells ' || COALESCE(o.y, 0) || '/' || COALESCE(o.n, 0)

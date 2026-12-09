@@ -646,7 +646,7 @@ func (r *Repository) GetBook(ctx context.Context, marketID string, depth int) (B
 // position is paid at most once (settlements primary key), so Resolve can be
 // called again after a crash and finishes the job. It returns the settlement
 // summary once the market is fully settled.
-func (r *Repository) Resolve(ctx context.Context, marketID, outcome string, batch int) (*events.Settlement, error) {
+func (r *Repository) Resolve(ctx context.Context, marketID, outcome string, bonds BondResult, batch int) (*events.Settlement, error) {
 	if outcome != events.OutcomeYes && outcome != events.OutcomeNo && outcome != events.OutcomeInvalid {
 		return nil, ErrInvalid
 	}
@@ -661,8 +661,15 @@ func (r *Repository) Resolve(ctx context.Context, marketID, outcome string, batc
 		if b.status == "settled" {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE books SET status = 'resolved', outcome = COALESCE(outcome, $2) WHERE market_id = $1 AND status IN ('open', 'closed')`, marketID, outcome); err != nil {
-			return err
+		if b.status == "open" || b.status == "closed" {
+			if _, err := tx.Exec(ctx, `UPDATE books SET status = 'resolved', outcome = $2 WHERE market_id = $1`, marketID, outcome); err != nil {
+				return err
+			}
+			// First resolution only: bonds are paid against the outcome
+			// recorded here, whatever a redelivered event says.
+			if err := settleBonds(ctx, tx, marketID, outcome, bonds); err != nil {
+				return err
+			}
 		}
 		return cancelAllOpen(ctx, tx, marketID, "market_resolved")
 	})

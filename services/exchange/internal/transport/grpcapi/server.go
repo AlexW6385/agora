@@ -110,6 +110,13 @@ func (s *Server) GetBook(ctx context.Context, req *exchangev1.GetBookRequest) (*
 	return out, nil
 }
 
+func (s *Server) PostBond(ctx context.Context, req *exchangev1.PostBondRequest) (*exchangev1.PostBondResponse, error) {
+	if err := s.repo.PostBond(ctx, req.MarketId, req.AgentId, req.Role, req.Amount); err != nil {
+		return nil, toStatus(err)
+	}
+	return &exchangev1.PostBondResponse{}, nil
+}
+
 func account(a repository.Account) *exchangev1.Account {
 	return &exchangev1.Account{AgentId: a.ID, Available: a.Available, Held: a.Held}
 }

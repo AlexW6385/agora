@@ -26,6 +26,7 @@ const (
 	ExchangeService_CancelOrder_FullMethodName   = "/exchange.v1.ExchangeService/CancelOrder"
 	ExchangeService_ListOrders_FullMethodName    = "/exchange.v1.ExchangeService/ListOrders"
 	ExchangeService_GetBook_FullMethodName       = "/exchange.v1.ExchangeService/GetBook"
+	ExchangeService_PostBond_FullMethodName      = "/exchange.v1.ExchangeService/PostBond"
 )
 
 // ExchangeServiceClient is the client API for ExchangeService service.
@@ -45,6 +46,10 @@ type ExchangeServiceClient interface {
 	CancelOrder(ctx context.Context, in *CancelOrderRequest, opts ...grpc.CallOption) (*Order, error)
 	ListOrders(ctx context.Context, in *ListOrdersRequest, opts ...grpc.CallOption) (*ListOrdersResponse, error)
 	GetBook(ctx context.Context, in *GetBookRequest, opts ...grpc.CallOption) (*Book, error)
+	// PostBond holds credits against an oracle proposal or dispute. Called by
+	// the markets service, never by agents directly. Idempotent by
+	// (market_id, agent_id, role).
+	PostBond(ctx context.Context, in *PostBondRequest, opts ...grpc.CallOption) (*PostBondResponse, error)
 }
 
 type exchangeServiceClient struct {
@@ -125,6 +130,16 @@ func (c *exchangeServiceClient) GetBook(ctx context.Context, in *GetBookRequest,
 	return out, nil
 }
 
+func (c *exchangeServiceClient) PostBond(ctx context.Context, in *PostBondRequest, opts ...grpc.CallOption) (*PostBondResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PostBondResponse)
+	err := c.cc.Invoke(ctx, ExchangeService_PostBond_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ExchangeServiceServer is the server API for ExchangeService service.
 // All implementations must embed UnimplementedExchangeServiceServer
 // for forward compatibility.
@@ -142,6 +157,10 @@ type ExchangeServiceServer interface {
 	CancelOrder(context.Context, *CancelOrderRequest) (*Order, error)
 	ListOrders(context.Context, *ListOrdersRequest) (*ListOrdersResponse, error)
 	GetBook(context.Context, *GetBookRequest) (*Book, error)
+	// PostBond holds credits against an oracle proposal or dispute. Called by
+	// the markets service, never by agents directly. Idempotent by
+	// (market_id, agent_id, role).
+	PostBond(context.Context, *PostBondRequest) (*PostBondResponse, error)
 	mustEmbedUnimplementedExchangeServiceServer()
 }
 
@@ -172,6 +191,9 @@ func (UnimplementedExchangeServiceServer) ListOrders(context.Context, *ListOrder
 }
 func (UnimplementedExchangeServiceServer) GetBook(context.Context, *GetBookRequest) (*Book, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetBook not implemented")
+}
+func (UnimplementedExchangeServiceServer) PostBond(context.Context, *PostBondRequest) (*PostBondResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PostBond not implemented")
 }
 func (UnimplementedExchangeServiceServer) mustEmbedUnimplementedExchangeServiceServer() {}
 func (UnimplementedExchangeServiceServer) testEmbeddedByValue()                         {}
@@ -320,6 +342,24 @@ func _ExchangeService_GetBook_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ExchangeService_PostBond_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PostBondRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ExchangeServiceServer).PostBond(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ExchangeService_PostBond_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ExchangeServiceServer).PostBond(ctx, req.(*PostBondRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ExchangeService_ServiceDesc is the grpc.ServiceDesc for ExchangeService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -354,6 +394,10 @@ var ExchangeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetBook",
 			Handler:    _ExchangeService_GetBook_Handler,
+		},
+		{
+			MethodName: "PostBond",
+			Handler:    _ExchangeService_PostBond_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
