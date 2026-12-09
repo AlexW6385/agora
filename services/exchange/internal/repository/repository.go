@@ -30,6 +30,9 @@ var (
 	settledPositions = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "exchange_settled_positions_total", Help: "Positions paid out at settlement.",
 	})
+	txRetries = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "exchange_tx_retries_total", Help: "Transactions rerun after a deadlock or serialization failure.",
+	})
 )
 
 // MaxCrossingOrders bounds how many resting orders one incoming order is
@@ -44,7 +47,22 @@ func New(db *pgxpool.Pool) *Repository { return &Repository{db: db} }
 
 func (r *Repository) DB() *pgxpool.Pool { return r.db }
 
+// inTx runs fn in a transaction and runs it again, from scratch, if
+// Postgres aborts it as a deadlock victim or a serialization failure. Every
+// fn here is safe to repeat: the aborted attempt left no trace.
 func (r *Repository) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err = r.tryTx(ctx, fn); !retryable(err) {
+			return err
+		}
+		txRetries.Inc()
+		time.Sleep(time.Duration(1+attempt*attempt) * 5 * time.Millisecond)
+	}
+	return err
+}
+
+func (r *Repository) tryTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
@@ -54,6 +72,11 @@ func (r *Repository) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func retryable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40P01" || pgErr.Code == "40001")
 }
 
 // ---------------------------------------------------------------- accounts
@@ -302,14 +325,34 @@ func (r *Repository) PlaceOrder(ctx context.Context, in PlaceInput, lim Limits) 
 		}
 		seq := b.nextSeq + 1
 
-		// Collateral: credits for a buy, shares for a sell.
-		if err := collateralize(ctx, tx, o); err != nil {
-			return err
+		// A sell holds shares, which touch no account: reserve them first,
+		// so a sell without shares is rejected before any other work.
+		if !o.Kind.Buys() {
+			if err := collateralize(ctx, tx, o); err != nil {
+				return err
+			}
 		}
-
 		resting, err := crossing(ctx, tx, o)
 		if err != nil {
 			return err
+		}
+		// Lock every account this placement can touch, in ID order, before
+		// touching any. Agents trade in many markets at once, so without this
+		// two placements in different markets could take the same two
+		// accounts in opposite orders and deadlock.
+		ids := []string{o.AgentID, escrowID(o.MarketID)}
+		for _, m := range resting {
+			ids = append(ids, m.AgentID)
+		}
+		if err := lockAccounts(ctx, tx, ids); err != nil {
+			return err
+		}
+
+		// A buy holds credits.
+		if o.Kind.Buys() {
+			if err := collateralize(ctx, tx, o); err != nil {
+				return err
+			}
 		}
 		res := matching.Match(toMatch(o), resting)
 		byID := map[string]matching.Order{}
@@ -364,6 +407,11 @@ func (r *Repository) PlaceOrder(ctx context.Context, in PlaceInput, lim Limits) 
 		tradesTotal.WithLabelValues(string(t.Kind)).Inc()
 	}
 	return order, trades, created, nil
+}
+
+func lockAccounts(ctx context.Context, tx pgx.Tx, ids []string) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM accounts WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids)
+	return err
 }
 
 func side(k matching.Kind) string {

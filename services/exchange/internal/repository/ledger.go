@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -25,53 +26,82 @@ type line struct {
 }
 
 // post records a balanced ledger transaction and applies it to account
-// balances, in tx. A CHECK violation (a balance would go negative) comes back
-// as ErrInsufficientFunds. The deferred trigger rejects an unbalanced
-// transaction at commit.
+// balances, in tx, in two statements however many lines it has. Accounts
+// are locked in ID order, so two transactions touching the same accounts
+// cannot deadlock inside post. A CHECK violation (a balance would go
+// negative) comes back as ErrInsufficientFunds; the deferred trigger rejects
+// an unbalanced transaction at commit.
 func post(ctx context.Context, tx pgx.Tx, kind, reference string, lines []line) error {
 	var sum int64
 	merged := map[[2]string]int64{}
-	var order [][2]string
 	for _, l := range lines {
 		if l.amount == 0 {
 			continue
 		}
-		k := [2]string{l.account, l.bucket}
-		if _, ok := merged[k]; !ok {
-			order = append(order, k)
-		}
-		merged[k] += l.amount
+		merged[[2]string{l.account, l.bucket}] += l.amount
 		sum += l.amount
 	}
 	if sum != 0 {
 		return fmt.Errorf("ledger: %s %s does not balance (%d)", kind, reference, sum)
 	}
-	id := uuid.NewString()
-	if _, err := tx.Exec(ctx, `INSERT INTO ledger_transactions (id, kind, reference) VALUES ($1, $2, $3)`, id, kind, reference); err != nil {
+	keys := make([][2]string, 0, len(merged))
+	for k, v := range merged {
+		if v != 0 {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	accts, buckets, amounts := make([]string, len(keys)), make([]string, len(keys)), make([]int64, len(keys))
+	deltaAv, deltaHe := map[string]int64{}, map[string]int64{}
+	var ids []string
+	for i, k := range keys {
+		accts[i], buckets[i], amounts[i] = k[0], k[1], merged[k]
+		if _, seen := deltaAv[k[0]]; !seen {
+			if _, seen2 := deltaHe[k[0]]; !seen2 {
+				ids = append(ids, k[0])
+			}
+		}
+		if k[1] == Held {
+			deltaHe[k[0]] += merged[k]
+		} else {
+			deltaAv[k[0]] += merged[k]
+		}
+	}
+	av, he := make([]int64, len(ids)), make([]int64, len(ids))
+	for i, id := range ids {
+		av[i], he[i] = deltaAv[id], deltaHe[id]
+	}
+
+	if _, err := tx.Exec(ctx, `
+		WITH t AS (INSERT INTO ledger_transactions (id, kind, reference) VALUES ($1, $2, $3) RETURNING id)
+		INSERT INTO ledger_lines (transaction_id, line, account_id, bucket, amount)
+		SELECT t.id, l.n, l.account, l.bucket, l.amount
+		FROM t, unnest($4::text[], $5::text[], $6::bigint[]) WITH ORDINALITY AS l(account, bucket, amount, n)`,
+		uuid.NewString(), kind, reference, accts, buckets, amounts); err != nil {
 		return err
 	}
-	n := 0
-	for _, k := range order {
-		amt := merged[k]
-		if amt == 0 {
-			continue
-		}
-		n++
-		if _, err := tx.Exec(ctx, `INSERT INTO ledger_lines (transaction_id, line, account_id, bucket, amount) VALUES ($1, $2, $3, $4, $5)`,
-			id, n, k[0], k[1], amt); err != nil {
-			return err
-		}
-		col := "available"
-		if k[1] == Held {
-			col = "held"
-		}
-		tag, err := tx.Exec(ctx, `UPDATE accounts SET `+col+` = `+col+` + $2 WHERE id = $1`, k[0], amt)
-		if err != nil {
-			return mapCheck(err, ErrInsufficientFunds)
-		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("ledger: account %s: %w", k[0], ErrNoAccount)
-		}
+	var updated int
+	err := tx.QueryRow(ctx, `
+		WITH locked AS (SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id FOR UPDATE),
+		     upd AS (
+			UPDATE accounts a SET available = a.available + d.av, held = a.held + d.he
+			FROM unnest($1::text[], $2::bigint[], $3::bigint[]) AS d(id, av, he), locked
+			WHERE a.id = d.id AND locked.id = d.id
+			RETURNING 1)
+		SELECT count(*) FROM upd`, ids, av, he).Scan(&updated)
+	if err != nil {
+		return mapCheck(err, ErrInsufficientFunds)
+	}
+	if updated != len(ids) {
+		return fmt.Errorf("ledger: %s %s: %w", kind, reference, ErrNoAccount)
 	}
 	return nil
 }

@@ -83,7 +83,7 @@ func trade(o options, chaos bool) bool {
 	}), "%d books open", len(markets))
 
 	rec := newRecorder()
-	var trades, recovered, retries atomic.Int64
+	var trades, recovered, retries, gaveUp atomic.Int64
 	accepted := make([]atomic.Int64, o.agents)
 	stop := make(chan struct{})
 	kinds := []string{"buy_yes", "buy_no", "sell_yes", "sell_no"}
@@ -136,6 +136,9 @@ func trade(o options, chaos bool) bool {
 					retries.Add(1)
 					time.Sleep(time.Duration(100*(attempt+1)) * time.Millisecond)
 				}
+				if res.err != nil || res.code >= 500 {
+					gaveUp.Add(1) // outcome unknown: the order may or may not exist
+				}
 				if res.code == http.StatusCreated {
 					accepted[i].Add(1)
 					if attemptsReplayed(res) {
@@ -159,8 +162,8 @@ func trade(o options, chaos bool) bool {
 	elapsed := time.Since(began)
 	fmt.Printf("%s: %d traders for %s\n", name, o.concurrency, elapsed.Round(time.Second))
 	rec.report(elapsed)
-	fmt.Printf("  fills returned to takers: %d (%.0f/s); transport retries: %d; replies lost then recovered by retry: %d\n",
-		trades.Load(), float64(trades.Load())/elapsed.Seconds(), retries.Load(), recovered.Load())
+	fmt.Printf("  fills returned to takers: %d (%.0f/s); retried requests: %d; retries answered by the original order: %d; gave up after 8 tries: %d\n",
+		trades.Load(), float64(trades.Load())/elapsed.Seconds(), retries.Load(), recovered.Load(), gaveUp.Load())
 
 	fmt.Printf("%s: resolving %d markets\n", name, len(markets))
 	time.Sleep(time.Until(closeAt))
@@ -187,6 +190,7 @@ func trade(o options, chaos bool) bool {
 	fmt.Printf("%s: checking the books through the API\n", name)
 	var sumStart, sumEnd, sumPnL int64
 	heldLeft, statsMismatch, orderMismatch := 0, 0, 0
+	var extra int64
 	readErrs := 0
 	statsOK := waitFor(60*time.Second, func() bool {
 		sumPnL, statsMismatch, readErrs = 0, 0, 0
@@ -217,15 +221,19 @@ func trade(o options, chaos bool) bool {
 		}
 		r, _ := get(b+"/v1/orders?limit=500", a.key)
 		orders, _ := r.body["orders"].([]any)
-		if int64(len(orders)) != accepted[i].Load() && accepted[i].Load() < 500 {
-			orderMismatch++
+		if n, acc := int64(len(orders)), accepted[i].Load(); acc < 500 {
+			if n < acc {
+				orderMismatch++ // an acknowledged order is missing
+			}
+			extra += n - acc // requests we gave up on that did commit
 		}
 	}
 	check(readErrs == 0, "every account could be read (%d reads failed)", readErrs)
 	check(heldLeft == 0, "no agent has credits on hold (%d do)", heldLeft)
 	check(sumEnd == sumStart, "zero-sum: agents started with %d and ended with %d", sumStart, sumEnd)
 	check(statsOK && sumPnL == 0, "stats profit equals ledger change for every agent (%d mismatches, total profit %d)", statsMismatch, sumPnL)
-	check(orderMismatch == 0, "one order per accepted request, retries included (%d agents differ)", orderMismatch)
+	check(orderMismatch == 0, "every acknowledged order exists exactly once, retries included (%d agents missing orders)", orderMismatch)
+	check(extra <= gaveUp.Load(), "orders beyond the acknowledged ones (%d) come only from requests whose outcome stayed unknown (%d)", extra, gaveUp.Load())
 	fmt.Printf("%s: %d failures\n", name, failures)
 	return failures == 0
 }
