@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -34,7 +35,10 @@ type Config struct {
 	ProposalTimeout time.Duration // closed markets with no answer by then resolve INVALID
 	MaxOpenMarkets  int
 	MaxHorizon      time.Duration
-	Now             func() time.Time
+	// FeedHosts lists the hosts feed markets may read from. Agents choose
+	// the URL, so the ingest service must never be pointed anywhere else.
+	FeedHosts []string
+	Now       func() time.Time
 }
 
 type Service struct {
@@ -73,13 +77,29 @@ func (s *Service) Create(ctx context.Context, m repository.Market) (repository.M
 		return m, false, fmt.Errorf("%w: close_at must be between a minute and %s from now", ErrInvalid, s.cfg.MaxHorizon)
 	}
 	if m.Resolution == "feed" {
-		if m.Feed == nil || m.Feed.Source == "" || m.Feed.Ref == "" || !feedOps[m.Feed.Op] {
-			return m, false, fmt.Errorf("%w: feed markets need a source, ref and op (gt, gte, lt, lte)", ErrInvalid)
+		if m.Feed == nil || m.Feed.Source != "http_json" || m.Feed.Ref == "" || !feedOps[m.Feed.Op] {
+			return m, false, fmt.Errorf("%w: feed markets need source http_json, a ref and an op (gt, gte, lt, lte)", ErrInvalid)
+		}
+		if err := s.allowedFeed(m.Feed.Ref); err != nil {
+			return m, false, err
 		}
 	} else {
 		m.Feed = nil
 	}
 	return s.repo.Create(ctx, m, s.cfg.MaxOpenMarkets)
+}
+
+func (s *Service) allowedFeed(ref string) error {
+	u, err := url.Parse(ref)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return fmt.Errorf("%w: feed ref must be an https URL", ErrInvalid)
+	}
+	for _, h := range s.cfg.FeedHosts {
+		if strings.EqualFold(u.Hostname(), h) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: feed host %q is not on the allowlist", ErrInvalid, u.Hostname())
 }
 
 func (s *Service) Get(ctx context.Context, id string) (repository.Market, error) {

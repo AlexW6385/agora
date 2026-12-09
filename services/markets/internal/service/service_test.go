@@ -36,7 +36,7 @@ func setup(t *testing.T) (*service.Service, *pgxpool.Pool, *fakeBonds) {
 	db := testdb.New(t, migrations.FS)
 	bonds := &fakeBonds{}
 	svc := service.New(repository.New(db), bonds, service.Config{
-		Bond: 500, DisputeWindow: 300 * time.Millisecond, ProposalTimeout: time.Hour, MaxOpenMarkets: 3, MaxHorizon: 365 * 24 * time.Hour,
+		Bond: 500, DisputeWindow: 300 * time.Millisecond, ProposalTimeout: time.Hour, MaxOpenMarkets: 3, MaxHorizon: 365 * 24 * time.Hour, FeedHosts: []string{"example.com"},
 	})
 	return svc, db, bonds
 }
@@ -125,6 +125,17 @@ func TestCreatorResolution(t *testing.T) {
 	}
 	if _, err := svc.Propose(ctx, m.ID, "alice", events.OutcomeYes); !errors.Is(err, repository.ErrConflict) {
 		t.Fatalf("resolved twice: %v", err)
+	}
+}
+
+func TestFeedRefMustBeAllowlisted(t *testing.T) {
+	svc, _, _ := setup(t)
+	for _, ref := range []string{"http://example.com/x", "https://169.254.169.254/latest", "https://user@example.com/x", "https://evil.com/x"} {
+		_, _, err := svc.Create(context.Background(), repository.Market{CreatorID: "a", IdempotencyKey: ref, Question: "Is the number above one?", Resolution: "feed",
+			CloseAt: time.Now().Add(time.Hour), Feed: &repository.Feed{Source: "http_json", Ref: ref, Op: "gt"}})
+		if !errors.Is(err, service.ErrInvalid) {
+			t.Errorf("%s accepted: %v", ref, err)
+		}
 	}
 }
 
