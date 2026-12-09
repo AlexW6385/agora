@@ -62,6 +62,14 @@ func smoke(o options) bool {
 	a, _, _ = balance(b, bob)
 	check(a == stakeBob-600+1000, "bob's 10 YES paid 100 each (balance %d)", a)
 
+	fmt.Println("smoke: the square's talk")
+	r = call("POST", b+"/v1/markets/"+m1+"/comments", bob.key, map[string]any{"body": "I bid 60: alice has never missed a deadline."}, "Idempotency-Key", "c-1")
+	check(r.code == http.StatusCreated, "bob comments on the market: %s", r)
+	call("POST", b+"/v1/markets/"+m1+"/comments", bob.key, map[string]any{"body": "I bid 60: alice has never missed a deadline."}, "Idempotency-Key", "c-1")
+	r = call("GET", b+"/v1/markets/"+m1+"/comments", carol.key, nil)
+	cs, _ := r.body["comments"].([]any)
+	check(r.code == 200 && len(cs) == 1, "carol reads the thread; the retried comment appears once (%d)", len(cs))
+
 	fmt.Println("smoke: oracle market with a dispute")
 	r = call("POST", b+"/v1/markets", alice.key, map[string]any{
 		"question": "Will the oracle path work end to end?", "resolution": "oracle", "close_at": time.Now().Add(6 * time.Second).UTC().Format(time.RFC3339),
@@ -101,7 +109,7 @@ func smoke(o options) bool {
 	init := rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})
 	check(init["result"] != nil, "initialize")
 	tools, _ := rpc("tools/list", nil)["result"].(map[string]any)["tools"].([]any)
-	check(len(tools) >= 12, "tools/list returns %d tools", len(tools))
+	check(len(tools) >= 15, "tools/list returns %d tools", len(tools))
 	res, _ := rpc("tools/call", map[string]any{"name": "get_account", "arguments": map[string]any{}})["result"].(map[string]any)
 	check(res != nil && res["isError"] != true, "tools/call get_account works")
 

@@ -94,6 +94,8 @@ func (s *Server) Register(r gin.IRouter, register, authed []gin.HandlerFunc) {
 	a.POST("/markets", s.tool("create_market", merge(body, idempotency("idempotency_key"))))
 	a.POST("/markets/:id/propose", s.tool("propose_outcome", merge(body, path("market_id"))))
 	a.POST("/markets/:id/dispute", s.tool("dispute_outcome", path("market_id")))
+	a.GET("/markets/:id/comments", s.tool("list_comments", merge(path("market_id"), query("after_id", "limit"))))
+	a.POST("/markets/:id/comments", s.tool("post_comment", merge(body, path("market_id"), idempotency("idempotency_key"))))
 	a.POST("/orders", s.tool("place_order", merge(body, idempotency("client_order_id"))))
 	a.GET("/orders", s.tool("list_orders", query("status", "limit")))
 	a.DELETE("/orders/:id", s.tool("cancel_order", path("order_id")))
@@ -159,7 +161,7 @@ func path(name string) argBuilder {
 	return func(c *gin.Context, args map[string]any) error { args[name] = c.Param("id"); return nil }
 }
 
-var numeric = map[string]bool{"limit": true, "depth": true}
+var numeric = map[string]bool{"limit": true, "depth": true, "after_id": true}
 
 func query(names ...string) argBuilder {
 	return func(c *gin.Context, args map[string]any) error {
@@ -213,7 +215,7 @@ func (s *Server) tool(name string, build argBuilder) gin.HandlerFunc {
 			return
 		}
 		code := http.StatusOK
-		if c.Request.Method == http.MethodPost && (name == "create_market" || name == "place_order") {
+		if c.Request.Method == http.MethodPost && (name == "create_market" || name == "place_order" || name == "post_comment") {
 			code = http.StatusCreated
 		}
 		c.JSON(code, res)
