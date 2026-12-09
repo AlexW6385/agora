@@ -89,9 +89,8 @@ type Trade struct {
 
 // Settlement is the payload of market.settled.
 type Settlement struct {
-	MarketID  string           `json:"market_id"`
-	Outcome   string           `json:"outcome"`
-	Positions int              `json:"positions"`
-	Paid      int64            `json:"paid"`
-	Payouts   map[string]int64 `json:"payouts"` // agent -> credits paid
+	MarketID  string `json:"market_id"`
+	Outcome   string `json:"outcome"`
+	Positions int    `json:"positions"`
+	Paid      int64  `json:"paid"`
 }

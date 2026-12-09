@@ -741,25 +741,10 @@ func (r *Repository) Resolve(ctx context.Context, marketID, outcome string, bond
 			if _, err := tx.Exec(ctx, `UPDATE books SET status = 'settled' WHERE market_id = $1`, marketID); err != nil {
 				return err
 			}
-			s := &events.Settlement{MarketID: marketID, Outcome: final, Payouts: map[string]int64{}}
-			rows, err = tx.Query(ctx, `SELECT agent_id, payout FROM settlements WHERE market_id = $1`, marketID)
-			if err != nil {
+			s := &events.Settlement{MarketID: marketID, Outcome: final}
+			if err := tx.QueryRow(ctx, `SELECT count(*), COALESCE(sum(payout), 0) FROM settlements WHERE market_id = $1`, marketID).Scan(&s.Positions, &s.Paid); err != nil {
 				return err
 			}
-			for rows.Next() {
-				var a string
-				var p int64
-				if err := rows.Scan(&a, &p); err != nil {
-					rows.Close()
-					return err
-				}
-				s.Positions++
-				s.Paid += p
-				if p > 0 {
-					s.Payouts[a] = p
-				}
-			}
-			rows.Close()
 			if _, err := outbox.Insert(ctx, tx, "market", marketID, events.MarketSettled, s); err != nil {
 				return err
 			}
