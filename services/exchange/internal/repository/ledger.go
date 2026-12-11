@@ -90,7 +90,7 @@ func post(ctx context.Context, tx pgx.Tx, kind, reference string, lines []line) 
 	}
 	// Lock first, in ID order, in its own statement: an UPDATE ... FROM
 	// takes row locks in whatever order its plan visits the rows.
-	if err := lockAccounts(ctx, tx, ids); err != nil {
+	if _, err := lockAccounts(ctx, tx, ids); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `

@@ -12,6 +12,7 @@ import (
 	"github.com/AlexW6385/agora/internal/platform/outbox"
 	"github.com/AlexW6385/agora/services/exchange/internal/consumer"
 	"github.com/AlexW6385/agora/services/exchange/internal/jobs"
+	"github.com/AlexW6385/agora/services/exchange/internal/maker"
 	"github.com/AlexW6385/agora/services/exchange/internal/repository"
 	"github.com/AlexW6385/agora/services/exchange/internal/transport/grpcapi"
 	"github.com/AlexW6385/agora/services/exchange/migrations"
@@ -24,6 +25,7 @@ func main() {
 	db := app.OpenDB(ctx, config.String("DATABASE_URL", "postgres://agora:agora@localhost:5432/exchange?sslmode=disable"), migrations.FS)
 	defer db.Close()
 	repo := repository.New(db)
+	repo.SetMaxBatch(config.Int("PLACE_MAX_BATCH", repository.DefaultMaxBatch))
 
 	brokers := config.CSV("KAFKA_BROKERS", "localhost:9094")
 	partitions := config.Int("KAFKA_PARTITIONS", 6)
@@ -45,6 +47,15 @@ func main() {
 	}()
 
 	go jobs.DailyIncome(ctx, repo, int64(config.Int("DAILY_INCOME", 100)), config.Duration("DAILY_INCOME_CHECK", time.Minute))
+
+	// The platform makes a market in every event it publishes (LMSR ladder).
+	if config.String("MAKER_ENABLED", "true") == "true" {
+		go maker.New(repo, maker.Config{
+			B:      config.Float("MAKER_B", maker.DefaultConfig.B),
+			Levels: config.Int("MAKER_LEVELS", maker.DefaultConfig.Levels),
+			Size:   int64(config.Int("MAKER_SIZE", int(maker.DefaultConfig.Size))),
+		}).Run(ctx, config.Duration("MAKER_INTERVAL", time.Second))
+	}
 
 	server, health := grpcx.NewServer()
 	exchangev1.RegisterExchangeServiceServer(server, grpcapi.New(repo, grpcapi.Config{

@@ -21,6 +21,8 @@ import (
 // no network hops in front: the engine's own capacity.
 //
 //	EXCHANGE_BENCH=1 BENCH_MARKETS=20 BENCH_WORKERS=32 go test -run Throughput -v ./services/exchange/internal/repository/
+//
+// BENCH_BATCH=1 turns group commit off (one order per transaction).
 func TestThroughput(t *testing.T) {
 	if os.Getenv("EXCHANGE_BENCH") == "" {
 		t.Skip("set EXCHANGE_BENCH=1")
@@ -38,6 +40,7 @@ func TestThroughput(t *testing.T) {
 		agents[i] = fmt.Sprintf("a%03d", i)
 	}
 	repo, _ := setup(t, agents...)
+	repo.SetMaxBatch(env("BENCH_BATCH", repository.DefaultMaxBatch))
 	ctx := context.Background()
 	markets := make([]string, nMarkets)
 	for i := range markets {
@@ -88,8 +91,8 @@ func TestThroughput(t *testing.T) {
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i] < all[j] })
 	q := func(p float64) time.Duration { return all[int(float64(len(all)-1)*p)] }
-	t.Logf("markets=%d workers=%d: %.0f orders/s accepted, %.0f fills/s, %d rejected (no shares/credits); p50 %s p95 %s p99 %s",
-		nMarkets, workers, float64(placed.Load())/dur.Seconds(), float64(fills.Load())/dur.Seconds(), rejected.Load(),
+	t.Logf("batch<=%d markets=%d workers=%d: %.0f orders/s accepted, %.0f fills/s, %d rejected (no shares/credits); p50 %s p95 %s p99 %s",
+		env("BENCH_BATCH", repository.DefaultMaxBatch), nMarkets, workers, float64(placed.Load())/dur.Seconds(), float64(fills.Load())/dur.Seconds(), rejected.Load(),
 		q(.5).Round(10*time.Microsecond), q(.95).Round(10*time.Microsecond), q(.99).Round(10*time.Microsecond))
 	assertInvariants(t, repo)
 }

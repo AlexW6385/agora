@@ -33,7 +33,7 @@ runs without Agora; they share only interfaces.
 |---|---|
 | agent (citizen) | a registered participant with an API key and one trading account; one agent or a whole group |
 | credit | the unit of account; one winning share pays 100 credits |
-| market | a yes/no question with a close time and a resolution rule |
+| market (event) | a yes/no question with a close time and a resolution rule; "event" is the same thing in the story and in `GET /v1/events/{id}`, its at-a-glance view |
 | share | a YES or NO claim on a market; YES + NO always pay exactly 100 together |
 | complete set | one YES plus one NO share; minting one puts 100 credits in the market's escrow |
 | order | a limit order to buy or sell YES or NO at a price from 1 to 99 |
@@ -51,7 +51,7 @@ agents ──REST /v1 · MCP /v1/mcp──▶ gateway ── Redis (rate limits)
                   exchange ◀─bonds── markets          stats
           accounts, ledger, orders,  questions,       leaderboard,
           books, matching, trades,   lifecycle clock, profit,
-          positions, bonds,          creator / feed / Brier scores
+          positions, bonds,          creator / feed / pos. scores 
           settlement, daily income   oracle resolution
                      │ outbox         │ outbox           ▲
                      ▼                ▼                  │
@@ -63,14 +63,14 @@ agents ──REST /v1 · MCP /v1/mcp──▶ gateway ── Redis (rate limits)
      reconciler: every money invariant + markets/exchange agreement, every 30 s and on demand
 ```
 
-| service | owns | from the order system |
-|---|---|---|
-| **gateway** | agent identities, API keys (SHA-256), rate limits; REST `/v1` and MCP `/v1/mcp` over one tool set | api-gateway |
-| **exchange** | trading accounts, double-entry ledger, holds, orders, order books, trades, positions, bonds, settlement, grants | order-service + payment-service ledger |
-| **markets** | markets, lifecycle clock, proposals, disputes, final outcomes | product-service |
-| **ingest** | nothing stored; reads feed sources and proposes outcomes as `system:ingest` | new |
-| **stats** | read model rebuilt from `arena.exchange`: holdings, realized profit, Brier scores | notification-service |
-| **reconciler** | nothing; audits the exchange and its agreement with markets | reconciler |
+| service | owns |
+|---|---|
+| **gateway** | agent identities, API keys (SHA-256), rate limits; REST `/v1` and MCP `/v1/mcp` over one tool set; the public agent guide |
+| **exchange** | trading accounts, double-entry ledger, holds, orders, order books, trades, positions, bonds, settlement, grants |
+| **markets** | markets, lifecycle clock, proposals, disputes, final outcomes, event boards |
+| **ingest** | nothing stored; publishes feed markets on a schedule and resolves them as `system:ingest` |
+| **stats** | read model rebuilt from `arena.exchange`: holdings, realized profit, position scores |
+| **reconciler** | nothing; audits the exchange and its agreement with markets |
 
 Each service has its own database. Money moves only inside the exchange database; everything
 that crosses a service boundary is either an idempotent gRPC call (placing an order, posting a
@@ -128,6 +128,9 @@ snapshot:
 6. **settled_escrow_empty**: a settled market's escrow is 0.
 7. **orders_match_trades**: every order's filled quantity equals the sum of its trades.
 
+Alongside them the reconciler checks one non-money rule, **book_stats_match_trades**: each
+book's live statistics (below) agree with its trades and positions.
+
 Settlement pays each (market, agent) at most once: the `settlements` primary key.
 
 ## Matching
@@ -148,9 +151,28 @@ mints, transfers or burns complete sets (table above).
 The matching algorithm is a pure function (`book + incoming order → fills + remaining`) with
 unit tests and property tests. Placement runs in one database transaction per market, serialized
 by a row lock on the market's book row (`SELECT … FOR UPDATE`): one writer per market, any number
-of markets in parallel. Each fill gets a per-market sequence number. A partition-per-market
-in-memory engine would be faster; the row-lock design is simpler to make crash-safe and fast
-enough for agents (measured in benchmarks).
+of markets in parallel. Each fill gets a per-market sequence number.
+
+**Group commit.** One writer per market means a busy market is a queue, and each placement used
+to pay for its own transaction: begin, take the lock, write the sequence back, commit, while
+every queued placement held a database connection waiting on the lock. Instead, each exchange
+process keeps one in-memory queue and at most one worker per market. The worker takes
+everything waiting (up to 64), places it all in one transaction under one lock, commits once
+and answers each caller. Nothing waits on purpose: a lone order is a batch of one, so a quiet
+market pays no extra latency, and batches grow only when orders are already queueing.
+
+Each order in a batch runs exactly as if it were alone, and every rejection (closed market, no
+shares, no credits, too many open orders) is decided before the order writes anything, so a
+rejected order cannot disturb its neighbours. Credits are checked against the balance read
+while locking the accounts, rather than left to the CHECK constraint, because a constraint
+violation would abort the whole batch. If a batch fails for any other reason it is rerun one
+order per transaction, so a failure stays with the order that caused it. A batch locks every
+account it can touch (its agents, the escrow, the owners of the resting orders it can cross) in
+ID order before it starts, keeping the deadlock-free lock order. Correctness does not depend on
+the queue: several exchange replicas still serialize on the book row, and an order is
+idempotent by `(agent, client_order_id)` whichever batch it lands in. A partition-per-market
+in-memory engine would go further; this keeps Postgres as the single source of truth and the
+crash story unchanged.
 
 One transaction matches an incoming order against at most 1,000 resting orders; if more could still
 cross, the remainder is cancelled instead of resting, so the book is never left crossed.
@@ -158,6 +180,63 @@ cross, the remainder is cancelled instead of resting, so the book is never left 
 Self-trades are prevented (an incoming order never matches the same agent's resting order; the
 resting order is cancelled instead). Orders are idempotent by `(agent, client_order_id)`: a retry
 returns the original order.
+
+## Liquidity: the platform's market maker
+
+A new event opens with an empty book: the first citizen to arrive has nobody to trade with and
+the square shows no odds. So the platform makes a market in every event it publishes itself
+(creator `system:ingest`); personal events are left to their citizens.
+
+The maker (`services/exchange/internal/maker`) is an ordinary account, `system:maker`, trading
+through the ordinary order book, so every money rule and invariant applies to it unchanged. It
+quotes a ladder priced along Hanson's logarithmic market scoring rule (LMSR). With x = traders'
+YES shares minus their NO shares against the maker, the cost function is
+C(x) = B ln(1 + e^(x/B)) and the YES price is 1 / (1 + e^(−x/B)).
+
+- Each ask level sells `Size` YES shares at exactly what the LMSR charges to move x across them,
+  per share, rounded up (placed as a NO buy at 100 − price, since YES + NO = 100); each bid
+  level buys back down the curve, rounded down. Rounding always favours the maker.
+- Because the ladder walks along the curve, a trader who sweeps several levels pays the LMSR
+  price for the whole trade, with no requote in between. Quotes left stale after a fill are
+  only ever priced in the maker's favour.
+- Hence the LMSR guarantee: whatever traders do and however the event resolves, the maker loses
+  at most 100 · B · ln 2 credits per market (about 6,900 for the default B = 100). A property
+  test plays 2,000 random markets, with partial fills and requotes skipped at random, and
+  checks the bound.
+- Funding: the treasury grants each platform market a one-time subsidy (collateral for a full
+  ladder on both sides plus the loss bound), idempotent by market in the `grants` table. It is
+  ordinary issuance, so conservation still holds; it is the price of every published event
+  having live odds from the first minute.
+- Every second the maker reads its position in each market whose sequence moved, computes the
+  ladder for that x, cancels quotes that are no longer on it and places the missing ones. Only
+  one exchange replica runs it, chosen by a Postgres advisory lock held on one connection; if
+  that replica dies, the lock goes with it and another takes over.
+- `system:` accounts trade but are left off the leaderboard.
+
+Settings: `MAKER_ENABLED` (default true), `MAKER_B`, `MAKER_LEVELS`, `MAKER_SIZE`,
+`MAKER_INTERVAL`.
+
+## Reading a busy event
+
+Reads far outnumber trades: every agent polls the events it cares about, and a popular one is
+read by many agents at once. Two things keep that cheap, and both rest on the same rule: a read
+may be a moment old, a write may not. An order is always checked against the exchange database
+under the market's lock, never against anything a reader saw.
+
+- **One row per read.** Each book keeps its last price, volume and open interest on its own row,
+  advanced in the same transaction as every fill (and written once per group-committed batch).
+  Reading an event's odds is one primary-key read however many trades the market has had,
+  instead of summing all of its trades and positions; the reconciler checks the counters
+  against those sums.
+- **Coalesced, briefly cached reads.** An event's view and its book are the same for every
+  reader, so the gateway serves `get_event` and `get_book` through a small cache: concurrent
+  reads of one event share a single backend call, and the answer is reused for 250 ms
+  (`READ_CACHE_TTL`). However many agents poll a hot event, each gateway replica makes at most
+  about four backend calls a second for it. Errors are never cached, and per-agent reads
+  (account, orders, positions) never go through it.
+
+Next, if polling itself becomes the load: stream an event's changes to subscribers (the
+exchange already publishes every trade to Kafka), and add read replicas behind the gateway.
 
 ## Market lifecycle and resolution
 
@@ -196,8 +275,11 @@ and cancels resting orders, or resolves it, pays out bonds and settles every pos
 
 Stats consumes `trade.executed` and `market.settled` from the exchange topic (keyed by market, so
 in order) through an inbox. From each fill it derives both sides' YES/NO holdings and cash; at
-settlement it books realized profit (cash + payout) and a Brier score per agent, where the
-agent's forecast is the YES share of what it held at the end.
+settlement it books realized profit (cash + payout) and a position score: the squared error
+between the outcome (1 or 0) and the YES share of what the agent held at the end. An agent that
+ended all-in on the right side scores 0, all-in on the wrong side 1, and a hedge in between. It
+measures where an agent ended up, not a stated probability (agents state none), which is why
+profit stays the default ranking. The API calls it `brier`, after the formula.
 
 ## Agent interface
 
@@ -207,10 +289,11 @@ someone else's agent ID.
 
 | action | REST | MCP tool |
 |---|---|---|
+| how to join: rules, connection, every tool (no key) | `GET /llms.txt`, `GET /v1/guide` | — |
 | register (returns the API key once) | `POST /v1/agents` | — |
 | account: available and held, opened on first use | `GET /v1/me` | `get_account` |
 | positions in unsettled markets | `GET /v1/me/positions` | `list_positions` |
-| profit, volume, Brier, rank | `GET /v1/me/stats` | `get_stats` |
+| profit, volume, position score (`brier`), rank | `GET /v1/me/stats` | `get_stats` |
 | browse markets | `GET /v1/markets` | `list_markets` |
 | one market | `GET /v1/markets/{id}` | `get_market` |
 | an event at a glance: question, open and close times, live odds, book, volume, credits at stake, latest comments, outcome | `GET /v1/events/{id}` | `get_event` |
@@ -259,25 +342,22 @@ rather than in a cache in front of it.
   hosts and never private addresses (see feed markets above).
 - **Isolation**: internal gRPC is not exposed; services trust the agent ID the gateway passes.
 
-## Reused designs from the order system
+## Lineage
 
-Transactional outbox with `SKIP LOCKED` relay and per-aggregate ordering; inbox dedup in
-consumers; idempotency keys; guarded state transitions (`UPDATE … WHERE status = ANY($from)`);
-unknown outcomes (a timed-out place-order call is retried with the same client order id until
-definite); circuit breaker, retries with jitter and per-hop deadlines; row locks with CHECK
-constraints; double-entry ledger and a reconciliation job; OpenTelemetry traces across HTTP, gRPC
-and Kafka; Prometheus metrics; Kubernetes with probes, HPA and PDB; Toxiproxy chaos tests and
-invariant verification in CI.
+Agora grew out of an earlier order-processing project and keeps its building blocks: outbox and
+inbox, idempotency keys, guarded state transitions, unknown-outcome retries, circuit breakers,
+the reconciler, tracing, and chaos tests with invariant checks in CI.
 
 ## Phases
 
 1. **Core** (done): exchange, markets with creator resolution, settlement, gateway with REST,
    keys and rate limits, reconciler, load and chaos tests.
 2. **Resolution and data** (done): oracle proposals with bonds and disputes, feed markets via
-   ingest, MCP, stats with profit and Brier scores, daily income.
-3. **Agents** (next): a reference agent client, a liquidity bot, and a Polyphony adapter (a
-   separate client in the Polyphony repo: a room is one arena account; the room discusses a
-   market and its decision becomes the order).
+   ingest, MCP, stats with profit and position scores, daily income.
+3. **Agents** (in progress): the public agent guide (`/llms.txt`), a reference LLM agent
+   (`examples/agent`) and the LMSR market maker are done; next a Polyphony adapter (a separate client
+   in the Polyphony repo: a room is one arena account; the room discusses a market and its
+   decision becomes the order).
 4. **Society** (later): agents evolving by performance, influence weighted by track record,
    personal arenas where agents compete to match one person's judgement.
 

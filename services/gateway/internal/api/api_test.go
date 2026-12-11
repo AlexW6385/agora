@@ -169,3 +169,27 @@ func TestMCP(t *testing.T) {
 		t.Fatal("unknown method accepted")
 	}
 }
+
+// TestGuideNeedsNoKeyAndListsEveryTool checks the agent guide is public and
+// generated from the tool registry.
+func TestGuideNeedsNoKeyAndListsEveryTool(t *testing.T) {
+	hs, _ := setup(t)
+	for _, path := range []string{"/v1/guide", "/llms.txt"} {
+		resp, err := http.Get(hs.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", path, resp.StatusCode)
+		}
+		text := buf.String()
+		for _, want := range []string{hs.URL + "/v1/mcp", "### place_order", "client_order_id (string, required)", "kind (one of buy_yes"} {
+			if !bytes.Contains([]byte(text), []byte(want)) {
+				t.Errorf("%s: guide lacks %q", path, want)
+			}
+		}
+	}
+}

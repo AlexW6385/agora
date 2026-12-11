@@ -68,3 +68,15 @@ parallel until the machine's CPU is the limit. The box is CPU-bound, not fsync-b
    concurrent registration test now guards it.
 
 Engine throughput went from about 450 to 540 orders/s with the change.
+
+## Group commit and the read path (to be measured)
+
+Group commit (one transaction per batch of queued placements in a market) and the book's live
+counters (one row per read) landed after the runs above; their numbers are not in yet. To
+measure on one machine, old commit against new:
+
+```sh
+EXCHANGE_BENCH=1 BENCH_MARKETS=1 BENCH_WORKERS=64 go test -run Throughput -v ./services/exchange/internal/repository/
+EXCHANGE_BENCH=1 BENCH_MARKETS=1 BENCH_WORKERS=64 BENCH_BATCH=1 go test -run Throughput -v ./services/exchange/internal/repository/  # group commit off
+EXCHANGE_BENCH=1 BENCH_TRADES=5000 go test -run BookReadLatency -v ./services/exchange/internal/repository/
+```

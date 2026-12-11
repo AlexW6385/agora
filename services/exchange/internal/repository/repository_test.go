@@ -401,3 +401,54 @@ func TestCrossingLimitNeverLeavesTheBookCrossed(t *testing.T) {
 	}
 	assertInvariants(t, repo)
 }
+
+// TestGroupCommitKeepsOrdersIndependent fires many placements at one market
+// at once, so they share transactions: a rejected order must not affect the
+// others, and copies of one order must still create it exactly once.
+func TestGroupCommitKeepsOrdersIndependent(t *testing.T) {
+	agents := []string{"rich", "seller", "poor"}
+	repo, m := setup(t, agents...)
+	ctx := context.Background()
+	// "poor" spends almost everything, so its later buys are rejected.
+	place(t, repo, "poor", m, matching.BuyYes, 99, stake/99)
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	created, rejected, placed := 0, 0, 0
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			in := repository.PlaceInput{AgentID: "rich", ClientOrderID: "same", MarketID: m, Kind: matching.BuyYes, LimitPrice: 40, Quantity: 5}
+			switch i % 3 {
+			case 1:
+				in = repository.PlaceInput{AgentID: "poor", ClientOrderID: fmt.Sprintf("p%d", i), MarketID: m, Kind: matching.BuyNo, LimitPrice: 50, Quantity: 10}
+			case 2:
+				in = repository.PlaceInput{AgentID: "seller", ClientOrderID: fmt.Sprintf("s%d", i), MarketID: m, Kind: matching.BuyNo, LimitPrice: 55, Quantity: 1}
+			}
+			_, _, c, err := repo.PlaceOrder(ctx, in, repository.Limits{})
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil && in.ClientOrderID == "same":
+				if c {
+					created++
+				}
+			case err == nil:
+				placed++
+			case errors.Is(err, repository.ErrInsufficientFunds) && in.AgentID == "poor":
+				rejected++
+			default:
+				t.Errorf("place %s: %v", in.ClientOrderID, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if created != 1 {
+		t.Fatalf("the repeated order was created %d times, want 1", created)
+	}
+	if rejected != 21 || placed != 21 {
+		t.Fatalf("rejected=%d placed=%d, want 21 and 21", rejected, placed)
+	}
+	assertInvariants(t, repo)
+}

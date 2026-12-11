@@ -42,10 +42,13 @@ var (
 var MaxCrossingOrders = 1000
 
 type Repository struct {
-	db *pgxpool.Pool
+	db    *pgxpool.Pool
+	batch batcher
 }
 
-func New(db *pgxpool.Pool) *Repository { return &Repository{db: db} }
+func New(db *pgxpool.Pool) *Repository {
+	return &Repository{db: db, batch: batcher{queues: map[string]*marketQueue{}, maxBatch: DefaultMaxBatch}}
+}
 
 func (r *Repository) DB() *pgxpool.Pool { return r.db }
 
@@ -212,14 +215,16 @@ type bookRow struct {
 	creatorResolves bool
 	closeAt         time.Time
 	nextSeq         int64
+	// Live statistics, advanced by every fill and written back with nextSeq.
+	lastPrice, volume, openInterest int64
 }
 
 // lockBook takes the market's row lock: the one point that serializes all
 // matching, cancelling and settling in that market.
 func lockBook(ctx context.Context, tx pgx.Tx, marketID string) (bookRow, error) {
 	var b bookRow
-	err := tx.QueryRow(ctx, `SELECT status, creator_id, creator_resolves, close_at, next_seq FROM books WHERE market_id = $1 FOR UPDATE`, marketID).
-		Scan(&b.status, &b.creatorID, &b.creatorResolves, &b.closeAt, &b.nextSeq)
+	err := tx.QueryRow(ctx, `SELECT status, creator_id, creator_resolves, close_at, next_seq, last_price, volume, open_interest FROM books WHERE market_id = $1 FOR UPDATE`, marketID).
+		Scan(&b.status, &b.creatorID, &b.creatorResolves, &b.closeAt, &b.nextSeq, &b.lastPrice, &b.volume, &b.openInterest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return b, ErrNotFound
 	}
@@ -286,6 +291,11 @@ func getOrder(ctx context.Context, q pgx.Tx, where string, args ...any) (Order, 
 // PlaceOrder validates, collateralizes, matches and stores an order in one
 // transaction under the market's lock. It is idempotent by (agent,
 // client_order_id): a retry returns the original order and created=false.
+//
+// Placements in the same market are group-committed (see batch.go): while
+// one transaction holds the market's lock, the orders that arrive queue up
+// and the next transaction places all of them, each exactly as if it were
+// alone, then commits once.
 func (r *Repository) PlaceOrder(ctx context.Context, in PlaceInput, lim Limits) (order Order, trades []Trade, created bool, err error) {
 	if !in.Kind.Valid() || in.LimitPrice < 1 || in.LimitPrice > 99 || in.Quantity < 1 || in.ClientOrderID == "" || in.AgentID == "" {
 		return Order{}, nil, false, ErrInvalid
@@ -293,130 +303,141 @@ func (r *Repository) PlaceOrder(ctx context.Context, in PlaceInput, lim Limits) 
 	if lim.MaxQuantity > 0 && in.Quantity > lim.MaxQuantity {
 		return Order{}, nil, false, fmt.Errorf("%w: quantity above %d", ErrInvalid, lim.MaxQuantity)
 	}
-	err = r.inTx(ctx, func(tx pgx.Tx) error {
-		b, err := lockBook(ctx, tx, in.MarketID)
-		if err != nil {
-			return err
-		}
-		if existing, err := getOrder(ctx, tx, `agent_id = $1 AND client_order_id = $2`, in.AgentID, in.ClientOrderID); err == nil {
-			order = existing
-			return nil
-		} else if !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		if b.status != "open" || !time.Now().Before(b.closeAt) {
-			return ErrMarketNotOpen
-		}
-		if b.creatorResolves && b.creatorID == in.AgentID {
-			return ErrCreatorCannotTrade
-		}
-		if lim.MaxOpenOrders > 0 {
-			var open int
-			if err := tx.QueryRow(ctx, `SELECT count(*) FROM orders WHERE agent_id = $1 AND status = 'open'`, in.AgentID).Scan(&open); err != nil {
-				return err
-			}
-			if open >= lim.MaxOpenOrders {
-				return ErrTooManyOpenOrders
-			}
-		}
+	res := r.submit(ctx, in, lim)
+	if res.err != nil {
+		return Order{}, nil, false, res.err
+	}
+	return res.order, res.trades, res.created, nil
+}
 
-		o := Order{
-			ID: uuid.NewString(), AgentID: in.AgentID, ClientOrderID: in.ClientOrderID, MarketID: in.MarketID,
-			Kind: in.Kind, LimitPrice: in.LimitPrice, BookPrice: in.Kind.BookPrice(in.LimitPrice),
-			Quantity: in.Quantity, Remaining: in.Quantity, Status: "open", Seq: b.nextSeq,
+// placeTx places one order inside a transaction that already holds the
+// market's lock (b). It advances b.nextSeq in memory; the caller writes it
+// back once per transaction.
+//
+// Every rejection (closed market, creator trading, too many open orders, no
+// shares, no credits) is decided before the order changes anything, so a
+// rejected order leaves the transaction exactly as it found it and the
+// orders after it in the same transaction are unaffected.
+func placeTx(ctx context.Context, tx pgx.Tx, b *bookRow, in PlaceInput, lim Limits) (order Order, trades []Trade, created bool, err error) {
+	if existing, err := getOrder(ctx, tx, `agent_id = $1 AND client_order_id = $2`, in.AgentID, in.ClientOrderID); err == nil {
+		return existing, nil, false, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return Order{}, nil, false, err
+	}
+	if b.status != "open" || !time.Now().Before(b.closeAt) {
+		return Order{}, nil, false, ErrMarketNotOpen
+	}
+	if b.creatorResolves && b.creatorID == in.AgentID {
+		return Order{}, nil, false, ErrCreatorCannotTrade
+	}
+	if lim.MaxOpenOrders > 0 {
+		var open int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM orders WHERE agent_id = $1 AND status = 'open'`, in.AgentID).Scan(&open); err != nil {
+			return Order{}, nil, false, err
 		}
-		seq := b.nextSeq + 1
+		if open >= lim.MaxOpenOrders {
+			return Order{}, nil, false, ErrTooManyOpenOrders
+		}
+	}
 
-		// A sell holds shares, which touch no account: reserve them first,
-		// so a sell without shares is rejected before any other work.
-		if !o.Kind.Buys() {
-			if err := collateralize(ctx, tx, o); err != nil {
-				return err
-			}
-		}
-		resting, err := crossing(ctx, tx, o)
-		if err != nil {
-			return err
-		}
-		// Lock every account this placement can touch, in ID order, before
-		// touching any. Agents trade in many markets at once, so without this
-		// two placements in different markets could take the same two
-		// accounts in opposite orders and deadlock.
-		ids := []string{o.AgentID, escrowID(o.MarketID)}
-		for _, m := range resting {
-			ids = append(ids, m.AgentID)
-		}
-		if err := lockAccounts(ctx, tx, ids); err != nil {
-			return err
-		}
+	o := Order{
+		ID: uuid.NewString(), AgentID: in.AgentID, ClientOrderID: in.ClientOrderID, MarketID: in.MarketID,
+		Kind: in.Kind, LimitPrice: in.LimitPrice, BookPrice: in.Kind.BookPrice(in.LimitPrice),
+		Quantity: in.Quantity, Remaining: in.Quantity, Status: "open", Seq: b.nextSeq,
+	}
+	seq := b.nextSeq + 1
 
-		// A buy holds credits.
-		if o.Kind.Buys() {
-			if err := collateralize(ctx, tx, o); err != nil {
-				return err
-			}
+	// A sell holds shares, which touch no account: reserve them first, so a
+	// sell without shares is rejected before any other work. The guarded
+	// UPDATE changes nothing when the shares are missing.
+	if !o.Kind.Buys() {
+		if err := collateralize(ctx, tx, o); err != nil {
+			return Order{}, nil, false, err
 		}
-		res := matching.Match(toMatch(o), resting)
-		byID := map[string]matching.Order{}
-		for _, m := range resting {
-			byID[m.ID] = m
-		}
-		for _, id := range res.SelfCancels {
-			mo, err := getOrder(ctx, tx, `id = $1`, id)
-			if err != nil {
-				return err
-			}
-			if err := cancelTx(ctx, tx, mo, "self_trade"); err != nil {
-				return err
-			}
-		}
-		// The taker row must exist before trades reference it.
-		o.Remaining = res.Remaining
-		if o.Remaining == 0 {
-			o.Status = "filled"
-		}
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO orders (id, agent_id, client_order_id, market_id, kind, side, limit_price, book_price, quantity, remaining, status, seq)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING created_at`,
-			o.ID, o.AgentID, o.ClientOrderID, o.MarketID, string(o.Kind), side(o.Kind), o.LimitPrice, o.BookPrice,
-			o.Quantity, o.Remaining, o.Status, o.Seq).Scan(&o.CreatedAt); err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-				return fmt.Errorf("%w: duplicate client_order_id", ErrInvalid)
-			}
-			return err
-		}
-		for _, f := range res.Fills {
-			maker := byID[f.MakerID]
-			t, err := applyFill(ctx, tx, o, maker, f, seq)
-			if err != nil {
-				return err
-			}
-			seq++
-			trades = append(trades, t)
-		}
-		if o.Remaining > 0 && len(resting) == MaxCrossingOrders && len(res.Fills)+len(res.SelfCancels) == len(resting) {
-			// Every loaded order was consumed and more may cross: resting the
-			// remainder could cross the book.
-			if err := cancelTx(ctx, tx, o, "crossing_limit"); err != nil {
-				return err
-			}
-			o.Status, o.CancelReason = "cancelled", "crossing_limit"
-		}
-		if _, err := tx.Exec(ctx, `UPDATE books SET next_seq = $2 WHERE market_id = $1`, o.MarketID, seq); err != nil {
-			return err
-		}
-		order, created = o, true
-		ordersPlaced.WithLabelValues(string(o.Kind)).Inc()
-		return nil
-	})
+	}
+	resting, err := crossing(ctx, tx, o)
 	if err != nil {
 		return Order{}, nil, false, err
 	}
-	for _, t := range trades {
-		tradesTotal.WithLabelValues(string(t.Kind)).Inc()
+	// Lock every account this placement can touch, in ID order, before
+	// touching any. Agents trade in many markets at once, so without this
+	// two placements in different markets could take the same two accounts
+	// in opposite orders and deadlock.
+	ids := []string{o.AgentID, escrowID(o.MarketID)}
+	for _, m := range resting {
+		ids = append(ids, m.AgentID)
 	}
-	return order, trades, created, nil
+	avail, err := lockAccounts(ctx, tx, ids)
+	if err != nil {
+		return Order{}, nil, false, err
+	}
+
+	// A buy holds credits. Check them first: a CHECK violation would abort
+	// the whole transaction, and with it every other order in the batch.
+	if o.Kind.Buys() {
+		if avail[o.AgentID] < o.LimitPrice*o.Quantity {
+			return Order{}, nil, false, ErrInsufficientFunds
+		}
+		if err := collateralize(ctx, tx, o); err != nil {
+			return Order{}, nil, false, err
+		}
+	}
+	res := matching.Match(toMatch(o), resting)
+	byID := map[string]matching.Order{}
+	for _, m := range resting {
+		byID[m.ID] = m
+	}
+	for _, id := range res.SelfCancels {
+		mo, err := getOrder(ctx, tx, `id = $1`, id)
+		if err != nil {
+			return Order{}, nil, false, err
+		}
+		if err := cancelTx(ctx, tx, mo, "self_trade"); err != nil {
+			return Order{}, nil, false, err
+		}
+	}
+	// The taker row must exist before trades reference it.
+	o.Remaining = res.Remaining
+	if o.Remaining == 0 {
+		o.Status = "filled"
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO orders (id, agent_id, client_order_id, market_id, kind, side, limit_price, book_price, quantity, remaining, status, seq)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING created_at`,
+		o.ID, o.AgentID, o.ClientOrderID, o.MarketID, string(o.Kind), side(o.Kind), o.LimitPrice, o.BookPrice,
+		o.Quantity, o.Remaining, o.Status, o.Seq).Scan(&o.CreatedAt); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return Order{}, nil, false, fmt.Errorf("%w: duplicate client_order_id", ErrInvalid)
+		}
+		return Order{}, nil, false, err
+	}
+	for _, f := range res.Fills {
+		maker := byID[f.MakerID]
+		t, err := applyFill(ctx, tx, o, maker, f, seq)
+		if err != nil {
+			return Order{}, nil, false, err
+		}
+		seq++
+		trades = append(trades, t)
+		b.lastPrice, b.volume = f.Price, b.volume+f.Quantity
+		switch f.Kind {
+		case matching.Mint:
+			b.openInterest += f.Quantity
+		case matching.Burn:
+			b.openInterest -= f.Quantity
+		}
+	}
+	if o.Remaining > 0 && len(resting) == MaxCrossingOrders && len(res.Fills)+len(res.SelfCancels) == len(resting) {
+		// Every loaded order was consumed and more may cross: resting the
+		// remainder could cross the book.
+		if err := cancelTx(ctx, tx, o, "crossing_limit"); err != nil {
+			return Order{}, nil, false, err
+		}
+		o.Status, o.CancelReason = "cancelled", "crossing_limit"
+	}
+	b.nextSeq = seq
+	return o, trades, true, nil
 }
 
 // lockAccounts row-locks accounts in ID order. It takes FOR NO KEY UPDATE,
@@ -424,9 +445,24 @@ func (r *Repository) PlaceOrder(ctx context.Context, in PlaceInput, lim Limits) 
 // also conflict with the FOR KEY SHARE locks that foreign keys (ledger
 // lines, grants, bonds) take on account rows, and two transactions that had
 // both inserted ledger lines for the treasury would then deadlock.
-func lockAccounts(ctx context.Context, tx pgx.Tx, ids []string) error {
-	_, err := tx.Exec(ctx, `SELECT 1 FROM accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE`, ids)
-	return err
+// It returns each locked account's available credits, so a caller can
+// check a hold before posting it.
+func lockAccounts(ctx context.Context, tx pgx.Tx, ids []string) (map[string]int64, error) {
+	rows, err := tx.Query(ctx, `SELECT id, available FROM accounts WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	avail := make(map[string]int64, len(ids))
+	for rows.Next() {
+		var id string
+		var a int64
+		if err := rows.Scan(&id, &a); err != nil {
+			return nil, err
+		}
+		avail[id] = a
+	}
+	return avail, rows.Err()
 }
 
 func side(k matching.Kind) string {
@@ -661,7 +697,10 @@ func (r *Repository) GetBook(ctx context.Context, marketID string, depth int) (B
 	}
 	var b Book
 	var outcome *string
-	err := r.db.QueryRow(ctx, `SELECT market_id, status, outcome FROM books WHERE market_id = $1`, marketID).Scan(&b.MarketID, &b.Status, &outcome)
+	// The statistics live on the book row, kept current by every fill, so
+	// this is one row read however many trades the market has had.
+	err := r.db.QueryRow(ctx, `SELECT market_id, status, outcome, last_price, volume, open_interest FROM books WHERE market_id = $1`, marketID).
+		Scan(&b.MarketID, &b.Status, &outcome, &b.LastPrice, &b.Volume, &b.OpenInterest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return b, ErrNotFound
 	}
@@ -682,13 +721,7 @@ func (r *Repository) GetBook(ctx context.Context, marketID string, depth int) (B
 			return l, err
 		})
 	}
-	if err := r.db.QueryRow(ctx, `
-		SELECT COALESCE((SELECT price FROM trades WHERE market_id = $1 ORDER BY seq DESC LIMIT 1), 0),
-		       COALESCE((SELECT sum(quantity) FROM trades WHERE market_id = $1), 0),
-		       COALESCE((SELECT sum(yes + yes_held) FROM positions WHERE market_id = $1), 0)`,
-		marketID).Scan(&b.LastPrice, &b.Volume, &b.OpenInterest); err != nil {
-		return b, err
-	}
+
 	if b.Bids, err = level(`SELECT book_price, sum(remaining) FROM orders WHERE market_id = $1 AND status = 'open' AND side = 'bid' GROUP BY book_price ORDER BY book_price DESC LIMIT $2`); err != nil {
 		return b, err
 	}

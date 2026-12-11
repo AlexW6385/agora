@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	exchangev1 "github.com/AlexW6385/agora/gen/exchange/v1"
 	marketsv1 "github.com/AlexW6385/agora/gen/markets/v1"
@@ -34,6 +35,9 @@ type Server struct {
 func NewServer(b Backends, ids Identity, adminToken string) *Server {
 	return &Server{tools: NewRegistry(Tools(b)), backends: b, ids: ids, admin: adminToken}
 }
+
+// SetReadTTL sets how long public reads are reused; 0 turns the cache off.
+func (s *Server) SetReadTTL(ttl time.Duration) { s.tools.SetReadTTL(ttl) }
 
 const agentKey = "agent_id"
 
@@ -83,6 +87,8 @@ func (s *Server) adminOnly(c *gin.Context) {
 func (s *Server) Register(r gin.IRouter, register, authed []gin.HandlerFunc) {
 	v1 := r.Group("/v1")
 	v1.POST("/agents", append(register, s.registerAgent)...)
+	v1.GET("/guide", s.guide)
+	r.GET("/llms.txt", s.guide)
 
 	a := v1.Group("", authed...)
 	a.GET("/me", s.tool("get_account", nil))

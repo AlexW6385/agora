@@ -92,6 +92,16 @@ func (r *Repository) CheckInvariants(ctx context.Context) ([]Violation, error) {
 					SELECT maker_order_id id, quantity q FROM trades
 					UNION ALL SELECT taker_order_id, quantity FROM trades) x GROUP BY id) t ON t.id = o.id
 			WHERE o.quantity - o.remaining <> COALESCE(t.q, 0)`},
+		// Not a money rule but checked with them: each book's live statistics,
+		// kept by every fill, agree with its trades and positions.
+		{"book_stats_match_trades", `
+			SELECT b.market_id || ' last/volume/open ' || b.last_price || '/' || b.volume || '/' || b.open_interest
+			       || ' vs ' || COALESCE(l.price, 0) || '/' || COALESCE(v.q, 0) || '/' || COALESCE(s.y, 0)
+			FROM books b
+			LEFT JOIN LATERAL (SELECT price FROM trades t WHERE t.market_id = b.market_id ORDER BY seq DESC LIMIT 1) l ON true
+			LEFT JOIN (SELECT market_id, sum(quantity) q FROM trades GROUP BY market_id) v USING (market_id)
+			LEFT JOIN (SELECT market_id, sum(yes + yes_held) y FROM positions GROUP BY market_id) s USING (market_id)
+			WHERE b.last_price <> COALESCE(l.price, 0) OR b.volume <> COALESCE(v.q, 0) OR b.open_interest <> COALESCE(s.y, 0)`},
 	}
 	for _, c := range rules {
 		if err := check(c.rule, c.q); err != nil {

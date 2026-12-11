@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	exchangev1 "github.com/AlexW6385/agora/gen/exchange/v1"
 	marketsv1 "github.com/AlexW6385/agora/gen/markets/v1"
@@ -373,20 +374,36 @@ func Tools(b Backends) []Tool {
 type Registry struct {
 	list   []Tool
 	byName map[string]Tool
+	cache  *readCache // public reads; nil turns caching off
 }
 
 func NewRegistry(tools []Tool) *Registry {
-	r := &Registry{list: tools, byName: map[string]Tool{}}
+	r := &Registry{list: tools, byName: map[string]Tool{}, cache: newReadCache(DefaultReadTTL)}
 	for _, t := range tools {
 		r.byName[t.Name] = t
 	}
 	return r
 }
 
+// SetReadTTL sets how long public reads (an event's view, a book) are
+// reused; 0 turns the read cache off.
+func (r *Registry) SetReadTTL(ttl time.Duration) {
+	if ttl <= 0 {
+		r.cache = nil
+		return
+	}
+	r.cache = newReadCache(ttl)
+}
+
 func (r *Registry) Call(ctx context.Context, name, agent string, args json.RawMessage) (any, error) {
 	t, ok := r.byName[name]
 	if !ok {
 		return nil, status.Error(codes.NotFound, fmt.Sprintf("unknown tool %q", name))
+	}
+	if r.cache != nil && cachedTools[name] {
+		if key, ok := cacheKey(name, args); ok {
+			return r.cache.get(ctx, key, func(ctx context.Context) (any, error) { return t.Call(ctx, agent, args) })
+		}
 	}
 	return t.Call(ctx, agent, args)
 }

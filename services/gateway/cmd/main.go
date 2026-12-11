@@ -63,6 +63,8 @@ func main() {
 		Stats:    statsv1.NewStatsServiceClient(statsConn),
 	}, identity.New(db, config.Duration("KEY_CACHE_TTL", 30*time.Second)), config.String("ADMIN_TOKEN", ""))
 
+	srv.SetReadTTL(config.Duration("READ_CACHE_TTL", api.DefaultReadTTL))
+
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.GET("/healthz", func(c *gin.Context) { c.Status(http.StatusOK) })

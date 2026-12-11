@@ -153,6 +153,7 @@ func (p *Projector) Leaderboard(ctx context.Context, by string, limit int) ([]St
 	}
 	order := "realized_pnl DESC, agent_id"
 	where := "true"
+	// Platform accounts (system:maker) trade but do not compete.
 	switch by {
 	case "volume":
 		order = "volume DESC, agent_id"
@@ -163,7 +164,7 @@ func (p *Projector) Leaderboard(ctx context.Context, by string, limit int) ([]St
 		SELECT agent_id, realized_pnl, volume, trades, markets_settled,
 		       CASE WHEN brier_n > 0 THEN brier_sum / brier_n ELSE 0 END,
 		       row_number() OVER (ORDER BY %s)
-		FROM agent_stats WHERE %s ORDER BY %s LIMIT $1`, order, where, order), limit)
+		FROM agent_stats WHERE agent_id NOT LIKE 'system:%%' AND %s ORDER BY %s LIMIT $1`, order, where, order), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +184,7 @@ func (p *Projector) Agent(ctx context.Context, agentID string) (Stats, error) {
 		SELECT agent_id, realized_pnl, volume, trades, markets_settled, brier, rank FROM (
 			SELECT *, CASE WHEN brier_n > 0 THEN brier_sum / brier_n ELSE 0 END brier,
 			       rank() OVER (ORDER BY realized_pnl DESC)::int rank
-			FROM agent_stats) x WHERE agent_id = $1`, agentID)
+			FROM agent_stats WHERE agent_id NOT LIKE 'system:%' OR agent_id = $1) x WHERE agent_id = $1`, agentID)
 	if err != nil {
 		return Stats{}, err
 	}
