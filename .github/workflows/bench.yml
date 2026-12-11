@@ -1,0 +1,55 @@
+name: Bench
+
+# Run by hand: the engine benchmarks for a commit against an older one, on the
+# same runner, with every invariant checked after each run.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Commit to compare against"
+        default: "d8bfc51"
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agora
+          POSTGRES_PASSWORD: agora
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U agora" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://agora:agora@localhost:5432/postgres?sslmode=disable
+      EXCHANGE_BENCH: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.23", cache: true}
+      - name: Prepare the base commit
+        run: |
+          git worktree add /tmp/base "${{ inputs.base }}"
+          cp services/exchange/internal/repository/read_bench_test.go /tmp/base/services/exchange/internal/repository/
+          nproc
+      - name: Placement throughput, base vs head (2 rounds)
+        run: |
+          run() { (cd "$1" && BENCH_MARKETS=$3 BENCH_WORKERS=$4 BENCH_SECONDS=15 \
+            go test -count=1 -run Throughput -v ./services/exchange/internal/repository/ 2>&1 \
+            | grep -E "orders/s|FAIL|panic|invariant" | sed "s|^|[$2] |"); }
+          for round in 1 2; do
+            for cfg in "1 16" "1 64" "20 32" "100 64"; do
+              set -- $cfg
+              run /tmp/base base "$1" "$2"
+              run .        head "$1" "$2"
+            done
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Book read latency after 5000 trades, base vs head
+        run: |
+          for d in /tmp/base .; do
+            (cd "$d" && BENCH_TRADES=5000 go test -count=1 -timeout 30m -run BookReadLatency -v ./services/exchange/internal/repository/ 2>&1 \
+              | grep -E "book read|FAIL|panic" | sed "s|^|[$d] |")
+          done | tee -a "$GITHUB_STEP_SUMMARY"
