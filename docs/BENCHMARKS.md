@@ -69,11 +69,33 @@ parallel until the machine's CPU is the limit. The box is CPU-bound, not fsync-b
 
 Engine throughput went from about 450 to 540 orders/s with the change.
 
-## Group commit and the read path (to be measured)
+## Group commit and the read path (Bench workflow, run 48699232728)
 
-Group commit (one transaction per batch of queued placements in a market) and the book's live
-counters (one row per read) landed after the runs above; their numbers are not in yet. To
-measure on one machine, old commit against new:
+The hand-run `Bench` workflow runs the engine test for the commit before group commit (d8bfc51)
+and for head on the same GitHub runner, two rounds each, 15 s per run, with every invariant
+checked after each run. Accepted orders per second and latency, both rounds:
+
+| scenario | before | group commit |
+|---|---|---|
+| 1 market, 16 workers | 349 / 388 orders/s, p99 105 / 76 ms | 453 / 454 orders/s, p99 46 / 45 ms |
+| 1 market, 64 workers | 364 / 357 orders/s, p95 397 / 398 ms, p99 718 / 689 ms | 467 / 466 orders/s, p95 136 / 132 ms, p99 152 / 139 ms |
+| 20 markets, 32 workers | 772 / 784 orders/s | 681 / 664 orders/s |
+| 100 markets, 64 workers | 663 / 655 orders/s | 690 / 682 orders/s |
+
+- **A hot market is what it is for.** One market under 64 concurrent writers gains about 27% in
+  throughput and its p99 falls from about 700 ms to about 150 ms: orders now wait in an
+  in-process queue instead of each holding a connection blocked on the book's row lock, and the
+  per-transaction work is paid once per batch.
+- **The cost, measured.** With load spread over 20 markets it is about 13% slower. A batch holds
+  every account it touches until it commits, and agents trade in many markets, so other
+  markets wait longer on those accounts. At 100 markets the two are level. Prediction markets
+  concentrate attention on a few events, which is the case this optimizes; making batching
+  adaptive (batch only when a market's queue is deep) is the next step.
+
+Book reads (`TestBookReadLatency`, one market after 5,000 trades): p50 1.03 ms → 0.43 ms, p99
+1.64 ms → 0.86 ms. Before, the cost grew with every trade (it summed them); now it is one row.
+
+Rerun: Actions → Bench → Run workflow (input: the commit to compare against), or locally:
 
 ```sh
 EXCHANGE_BENCH=1 BENCH_MARKETS=1 BENCH_WORKERS=64 go test -run Throughput -v ./services/exchange/internal/repository/

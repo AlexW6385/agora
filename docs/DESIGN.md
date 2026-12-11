@@ -170,7 +170,10 @@ order per transaction, so a failure stays with the order that caused it. A batch
 account it can touch (its agents, the escrow, the owners of the resting orders it can cross) in
 ID order before it starts, keeping the deadlock-free lock order. Correctness does not depend on
 the queue: several exchange replicas still serialize on the book row, and an order is
-idempotent by `(agent, client_order_id)` whichever batch it lands in. A partition-per-market
+idempotent by `(agent, client_order_id)` whichever batch it lands in. Measured (see
+BENCHMARKS): on one hot market throughput rises about 27% and p99 falls from about 700 ms to
+about 150 ms; spread over 20 markets it costs about 13%, because a batch holds its accounts
+until it commits. A partition-per-market
 in-memory engine would go further; this keeps Postgres as the single source of truth and the
 crash story unchanged.
 
